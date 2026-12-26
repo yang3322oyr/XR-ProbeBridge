@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="834" height="834" viewBox="0 0 834 834" role="img" aria-labelledby="logo-title logo-description">
+  <title id="logo-title">XR ProbeBridge</title>
+  <desc id="logo-description">Two round probe pads joined by two interwoven cyan-to-green ribbon lines, forming an original twin-flow bridge mark on a deep navy background.</desc>
+  <defs>
+    <linearGradient id="flow-gradient" gradientUnits="userSpaceOnUse" x1="120" y1="0" x2="714" y2="0">
+      <stop offset="0" stop-color="#25E8FF"/>
+      <stop offset="0.5" stop-color="#4EF4D1"/>
+      <stop offset="1" stop-color="#8CFF98"/>
+    </linearGradient>
+    <mask id="pad-hole-cutout" maskUnits="userSpaceOnUse" x="0" y="0" width="834" height="834">
+      <rect width="834" height="834" fill="white"/>
+      <circle cx="183" cy="487" r="27" fill="black"/>
+      <circle cx="651" cy="487" r="27" fill="black"/>
+    </mask>
+  </defs>
+  <rect width="834" height="834" fill="#101B36"/>
+  <g fill="none" stroke="url(#flow-gradient)" stroke-width="36" stroke-linecap="round" stroke-linejoin="round" mask="url(#pad-hole-cutout)">
+    <path id="flow-rising" d="M183 487 C250 487 250 310 326 300 C385 292 392 390 417 432 C442 474 460 492 520 492 C582 492 600 487 651 487"/>
+    <path id="flow-falling" d="M651 487 C584 487 584 310 508 300 C449 292 442 390 417 432 C392 474 374 492 314 492 C252 492 234 487 183 487"/>
+    <circle cx="183" cy="487" r="45"/>
+    <circle cx="651" cy="487" r="45"/>
+  </g>
+</svg>

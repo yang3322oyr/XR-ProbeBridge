@@ -1,0 +1,818 @@
+"use strict";
+
+const fs = require("node:fs");
+const fsp = require("node:fs/promises");
+const path = require("node:path");
+const vscode = require("vscode");
+
+const { parseTcpEndpoint, toXrdapSpec } = require("./core/endpoint");
+const { XrProbeTcpClient } = require("./core/protocol");
+const { scanProbes, listSerialPorts, sanitizeProbe, dedupeProbes } = require("./core/discovery");
+const {
+  INTERFACE_NAME,
+  STM32G4_TARGET,
+  buildFlashArgs,
+  findOfficialRuntime,
+  installManagedRuntime,
+  inspectManagedRuntime,
+  listTargetConfigs,
+  prepareManagedFiles,
+  safeTargetFile,
+  supportsKnownApPatch
+} = require("./core/openocd");
+const { ESP_PROBE_CHIPS, SERIAL_PORT_RE, buildEsptoolFlashArgs } = require("./core/esptool");
+const { runProcess } = require("./core/process");
+const { ProbeTreeProvider } = require("./probeTree");
+
+const OFFICIAL_EXTENSION_ID = "bakesheep.emberprobe";
+const OFFICIAL_SECTION = "emberprobe";
+const STATE = Object.freeze({
+  probes: "xrProbeBridge.knownProbes",
+  selected: "xrProbeBridge.selectedProbe",
+  target: "xrProbeBridge.target",
+  firmware: "xrProbeBridge.lastFirmware",
+  integrationBackup: "xrProbeBridge.officialBackup"
+});
+
+function timestamp() {
+  return new Date().toISOString();
+}
+
+function errorMessage(error) {
+  if (!error) return "未知错误";
+  return String(error.message || error).replace(/\s+/g, " ").trim().slice(0, 1500);
+}
+
+function sameFilePath(a, b) {
+  if (!a || !b) return false;
+  const left = path.resolve(String(a));
+  const right = path.resolve(String(b));
+  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+class XrProbeBridgeExtension {
+  constructor(context, output) {
+    this.context = context;
+    this.output = output;
+    this.busy = false;
+    this.provider = new ProbeTreeProvider(() => this.uiState(), (line) => this.log(line));
+  }
+
+  log(message) {
+    this.output.appendLine(`[${timestamp()}] ${message}`);
+  }
+
+  register() {
+    const context = this.context;
+    context.subscriptions.push(this.provider);
+    context.subscriptions.push(
+      vscode.window.registerTreeDataProvider("xrProbeBridge.main", this.provider)
+    );
+    const commands = {
+      "xrProbeBridge.scanProbes": () => this.scanProbes(),
+      "xrProbeBridge.addProbe": () => this.addProbe(),
+      "xrProbeBridge.selectProbe": (arg) => this.selectProbe(arg),
+      "xrProbeBridge.chooseTarget": () => this.chooseTarget(),
+      "xrProbeBridge.prepareOfficial": () => this.prepareOfficial(),
+      "xrProbeBridge.restoreOfficial": () => this.restoreOfficial(),
+      "xrProbeBridge.wifiStatus": () => this.wifiStatus(),
+      "xrProbeBridge.wifiConfigure": () => this.wifiConfigure(),
+      "xrProbeBridge.wifiClear": () => this.wifiClear(),
+      "xrProbeBridge.flashTarget": () => this.flashTarget(),
+      "xrProbeBridge.flashProbeFirmware": () => this.flashProbeFirmware(),
+      "xrProbeBridge.showDiagnostics": () => this.showDiagnostics()
+    };
+    for (const [id, handler] of Object.entries(commands)) {
+      context.subscriptions.push(
+        vscode.commands.registerCommand(id, (...args) => this.runCommand(id, () => handler(...args)))
+      );
+    }
+    context.subscriptions.push(
+      vscode.workspace.onDidChangeConfiguration((event) => {
+        if (event.affectsConfiguration(OFFICIAL_SECTION) || event.affectsConfiguration("xrProbeBridge")) {
+          this.provider.refresh();
+        }
+      })
+    );
+    this.log(`XR ProbeBridge v${context.extension?.packageJSON?.version || "?"} 已激活。`);
+    this.provider.refresh();
+  }
+
+  async runCommand(id, handler) {
+    if (this.busy) {
+      void vscode.window.showWarningMessage("XR ProbeBridge 正在执行上一项操作，请等待其完成。");
+      return undefined;
+    }
+    this.busy = true;
+    try {
+      return await handler();
+    } catch (error) {
+      const message = errorMessage(error);
+      this.output.appendLine(`[${timestamp()}] ERROR [${id}] ${message}`);
+      let hint = "";
+      const code = error && error.code;
+      if (code === "ECONNREFUSED") hint = " 请确认探针已上电并与电脑在同一网络。";
+      if (code === "XR_CANCELED") hint = "";
+      if (/超时|ETIMEDOUT/.test(message)) hint = " XR 探针同一时间只接受一个客户端；请先停止 EmberProbe 采样/调试、旧窗口或其它调试工具。";
+      void vscode.window.showErrorMessage(`XR ProbeBridge: ${message}${hint}`);
+      return undefined;
+    } finally {
+      this.busy = false;
+      this.provider.refresh();
+    }
+  }
+
+  _knownProbes() {
+    const raw = this.context.workspaceState.get(STATE.probes, []);
+    const stored = Array.isArray(raw) ? raw.map(sanitizeProbe).filter(Boolean) : [];
+    // Seed discovery from an endpoint that is already present in the workspace
+    // settings. This is useful while the probe is busy sampling and cannot answer mDNS.
+    return dedupeProbes([...stored, ...this._settingProbes()]);
+  }
+
+  _settingProbes() {
+    const config = vscode.workspace.getConfiguration(OFFICIAL_SECTION);
+    const candidates = [
+      { key: "xrdap.spec", value: config.get("xrdap.spec", "") },
+      { key: "xrEndpoint", value: config.get("xrEndpoint", "") }
+    ];
+    const probes = [];
+    for (const { key, value } of candidates) {
+      let text = String(value || "").trim();
+      if (!text || text === "usb" || text === "auto") continue;
+      try {
+        const endpoint = parseTcpEndpoint(text);
+        probes.push(
+          sanitizeProbe({
+            kind: "wifi",
+            name: endpoint.host,
+            host: endpoint.host,
+            port: endpoint.port,
+            endpoint: endpoint.endpoint,
+            detail: `来自 emberprobe.${key}`,
+            manual: true
+          })
+        );
+      } catch {
+        /* ignore an invalid legacy value; the official extension reports it separately */
+      }
+    }
+    return probes.filter(Boolean);
+  }
+
+  _selectedProbe() {
+    return sanitizeProbe(this.context.workspaceState.get(STATE.selected, null));
+  }
+
+  _managedRoot() {
+    return path.join(this.context.globalStorageUri.fsPath, "openocd");
+  }
+
+  _integrationState(selected) {
+    if (!selected) return { level: "info", summary: "未准备：先选择探针" };
+    const config = vscode.workspace.getConfiguration(OFFICIAL_SECTION);
+    const backend = String(config.get("backend", "openocd") || "openocd");
+    const openocdPath = String(config.get("openocdPath", "openocd") || "openocd");
+    const spec = String(config.get("xrdap.spec", "") || "").trim();
+    const target = String(this.context.workspaceState.get(STATE.target, "") || "").trim();
+    const runtime = inspectManagedRuntime(this._managedRoot());
+    if (selected.kind === "usb") return { level: "info", summary: "USB：基础发现可用；自动准备待验证" };
+    let expectedSpec = "";
+    try {
+      expectedSpec = toXrdapSpec(selected);
+    } catch {
+      return { level: "warning", summary: "探针地址无效" };
+    }
+    if (!runtime.installed) return { level: "info", summary: "未准备：尚无助手管理的 OpenOCD" };
+    if (backend !== "openocd") return { level: "warning", summary: `官方硬件后端当前为 ${backend}` };
+    if (!openocdPath || openocdPath === "openocd" || !sameFilePath(openocdPath, runtime.executable)) {
+      return { level: "warning", summary: "未指向 XR ProbeBridge 管理的 OpenOCD" };
+    }
+    if (spec !== expectedSpec) return { level: "warning", summary: "官方 xrdap.spec 与当前探针不一致" };
+    if (!target) return { level: "warning", summary: "尚未选择 OpenOCD MCU 目标" };
+    if (supportsKnownApPatch(target) && !runtime.g4Patched) {
+      return { level: "warning", summary: "STM32G4 目标缺少 AP 修正" };
+    }
+    if (!supportsKnownApPatch(target)) {
+      return { level: "warning", summary: "设置已写入；目标 AP 未自动修正" };
+    }
+    return { level: "ok", summary: "已准备：官方侧栏请选 xr-openocd.cfg" };
+  }
+
+  uiState() {
+    const selected = this._selectedProbe();
+    return {
+      selected,
+      probes: this._knownProbes(),
+      integration: this._integrationState(selected)
+    };
+  }
+
+  _requireSelection() {
+    const selected = this._selectedProbe();
+    if (!selected) throw new Error("尚未选择 XR 探针。请先扫描并选择，或手动添加地址。");
+    return selected;
+  }
+
+  _tcpProbe(probe) {
+    if (!probe || probe.kind === "usb" || !probe.endpoint || probe.endpoint === "usb") {
+      throw new Error("此操作需要 Wi-Fi/TCP 连接的 XR 探针；USB 路径尚未在本版本验证。");
+    }
+    return parseTcpEndpoint(probe.endpoint);
+  }
+
+  async _withTcpClient(probe, callback) {
+    const endpoint = this._tcpProbe(probe);
+    const client = new XrProbeTcpClient({ host: endpoint.host, port: endpoint.port, timeoutMs: 4500 });
+    try {
+      await client.connect();
+      return await callback(client);
+    } catch (error) {
+      if (error && error.code === "ECONNREFUSED") {
+        throw Object.assign(new Error(`无法连接 XR 探针 ${endpoint.endpoint}。请检查探针供电、网络与地址。`), { code: "ECONNREFUSED" });
+      }
+      if (/超时|timed out/i.test(errorMessage(error))) {
+        throw Object.assign(
+          new Error(`XR 探针 ${endpoint.endpoint} 响应超时。请先停止 EmberProbe 的采样/调试、旧窗口或其它占用者后重试。`),
+          { code: "XR_TIMEOUT" }
+        );
+      }
+      throw error;
+    } finally {
+      client.close();
+    }
+  }
+
+  async scanProbes() {
+    const remembered = this._knownProbes();
+    const found = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Window, title: "XR ProbeBridge：扫描 mDNS 与 USB…" },
+      () => scanProbes({ timeoutMs: 2500, manual: remembered })
+    );
+    const probes = dedupeProbes(found.map(sanitizeProbe).filter(Boolean));
+    await this.context.workspaceState.update(STATE.probes, probes);
+    const selected = this._selectedProbe();
+    let updatedSelected = selected;
+    if (selected) {
+      const fresh = probes.find((probe) => String(probe.endpoint).toLowerCase() === String(selected.endpoint).toLowerCase());
+      if (fresh) updatedSelected = { ...selected, ...fresh, manual: selected.manual };
+      else if (!probes.some((probe) => probe.endpoint === selected.endpoint)) {
+        probes.push(selected);
+        await this.context.workspaceState.update(STATE.probes, dedupeProbes(probes));
+      }
+    } else if (probes.length === 1) {
+      updatedSelected = probes[0];
+    }
+    if (updatedSelected) await this.context.workspaceState.update(STATE.selected, updatedSelected);
+    const wifiCount = probes.filter((probe) => probe.kind !== "usb").length;
+    const usbCount = probes.filter((probe) => probe.kind === "usb").length;
+    this.log(`扫描完成：Wi‑Fi/TCP ${wifiCount} 个，USB ${usbCount} 个。`);
+    for (const probe of probes) this.log(`  - ${probe.kind} ${probe.endpoint} ${probe.serial || ""}`.trimEnd());
+    this.provider.refresh();
+    if (probes.length) {
+      void vscode.window.showInformationMessage(`XR ProbeBridge：发现 ${probes.length} 个探针（Wi‑Fi ${wifiCount}，USB ${usbCount}）。`);
+    } else if (!remembered.length) {
+      void vscode.window.showWarningMessage("XR ProbeBridge：没有发现 XR 探针。可检查网络/供电，或使用「手动添加探针地址」。");
+    }
+  }
+
+  async addProbe() {
+    const value = await vscode.window.showInputBox({
+      title: "XR ProbeBridge：添加 Wi‑Fi/TCP 探针",
+      prompt: "输入 host:port（默认端口 3241），例如 192.168.1.50:3241 或 xrdap-xxxxxx.local:3241",
+      placeHolder: "192.168.1.50:3241",
+      ignoreFocusOut: true,
+      validateInput: (text) => {
+        try {
+          parseTcpEndpoint(text);
+          return null;
+        } catch (error) {
+          return errorMessage(error);
+        }
+      }
+    });
+    if (value === undefined) return;
+    const endpoint = parseTcpEndpoint(value);
+    const manual = sanitizeProbe({
+      kind: "wifi",
+      name: endpoint.host,
+      host: endpoint.host,
+      port: endpoint.port,
+      endpoint: endpoint.endpoint,
+      detail: "手动添加",
+      manual: true
+    });
+    const probes = dedupeProbes([...this._knownProbes(), manual]);
+    await this.context.workspaceState.update(STATE.probes, probes);
+    const chosen = probes.find((probe) => probe.endpoint.toLowerCase() === manual.endpoint.toLowerCase()) || manual;
+    if (!this._selectedProbe()) await this.context.workspaceState.update(STATE.selected, chosen);
+    this.log(`已手动添加探针：${manual.endpoint}`);
+    this.provider.refresh();
+    void vscode.window.showInformationMessage(`XR ProbeBridge：已添加 ${manual.endpoint}。`);
+  }
+
+  async selectProbe(arg) {
+    if (arg && typeof arg === "object" && arg.endpoint) {
+      const chosen = sanitizeProbe(arg);
+      if (!chosen) return;
+      await this.context.workspaceState.update(STATE.selected, chosen);
+      this.log(`已选择探针：${chosen.endpoint}。`);
+      this.provider.refresh();
+      return;
+    }
+    const probes = this._knownProbes();
+    if (!probes.length) {
+      const choice = await vscode.window.showWarningMessage("尚无已知 XR 探针。先扫描吗？", "扫描 XR 探针");
+      if (choice) await this.scanProbes();
+      return;
+    }
+    let chosen;
+    if (probes.length === 1) chosen = probes[0];
+    else {
+      const picked = await vscode.window.showQuickPick(
+        probes.map((probe) => ({
+          label: probe.serial || probe.name || probe.endpoint,
+          description: `${probe.endpoint}${probe.chip ? ` · ${probe.chip}` : ""}${probe.fw ? ` · fw ${probe.fw}` : ""}`,
+          detail: probe.kind === "usb" ? "USB CMSIS‑DAP" : "Wi‑Fi/TCP XR-DAP",
+          probe
+        })),
+        { placeHolder: "选择当前 XR 探针", matchOnDescription: true }
+      );
+      if (!picked) return;
+      chosen = sanitizeProbe(picked.probe);
+    }
+    if (!chosen) return;
+    await this.context.workspaceState.update(STATE.selected, chosen);
+    this.log(`已选择探针：${chosen.endpoint}。`);
+    this.provider.refresh();
+  }
+
+  async _ensureManagedRuntime() {
+    const managedRoot = this._managedRoot();
+    let runtime = inspectManagedRuntime(managedRoot);
+    if (runtime.installed) return runtime;
+    if (!vscode.extensions.getExtension(OFFICIAL_EXTENSION_ID)) {
+      throw new Error("未检测到官方 EmberProbe 扩展。请先安装 EmberProbe，或者保留已有官方 OpenOCD 后再重试。");
+    }
+    const source = findOfficialRuntime();
+    if (!source) {
+      throw new Error("未找到官方 EmberProbe 已解压的内置 OpenOCD。请先在官方侧栏完成一次“检查 OpenOCD 环境/自动检测”，再重试。");
+    }
+    this.log(`正在复制官方 OpenOCD 到 XR ProbeBridge 自己的目录（只读源）：${source.root}`);
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: "XR ProbeBridge：准备助手自己的 OpenOCD…" },
+      () => installManagedRuntime(source.root, managedRoot)
+    );
+    runtime = inspectManagedRuntime(managedRoot);
+    if (!runtime.installed) throw new Error("OpenOCD 副本安装失败。");
+    this.log(`OpenOCD 副本已就绪：${runtime.root}`);
+    return runtime;
+  }
+
+  async chooseTarget() {
+    const runtime = await this._ensureManagedRuntime();
+    const targets = listTargetConfigs(runtime.scriptsRoot);
+    if (!targets.length) throw new Error("XR ProbeBridge 的 OpenOCD 副本里没有 target/*.cfg。");
+    const current = String(this.context.workspaceState.get(STATE.target, "") || "");
+    const picked = await vscode.window.showQuickPick(
+      targets.map((target) => ({
+        label: target,
+        description: target === current ? "当前" : target === STM32G4_TARGET ? "已适配 STM32G4 AP 探测" : "",
+        picked: target === current
+      })),
+      { placeHolder: "选择 OpenOCD MCU 目标配置（例如 stm32g4x.cfg）", matchOnValue: true, matchOnDescription: true }
+    );
+    if (!picked) return;
+    await this.context.workspaceState.update(STATE.target, picked.label);
+    this.log(`已选择 OpenOCD MCU 目标：${picked.label}`);
+    this.provider.refresh();
+  }
+
+  async prepareOfficial() {
+    this._assertTrusted();
+    if (!this._selectedProbe()) {
+      await this.selectProbe();
+      if (!this._selectedProbe()) return;
+    }
+    const probe = this._requireSelection();
+    if (probe.kind === "usb") {
+      throw new Error("本版本仅自动准备 Wi‑Fi/TCP 探针的官方集成；USB 模式请先使用官方原生 USB 探测，自动准备仍待实机验证。");
+    }
+    const endpoint = parseTcpEndpoint(probe.endpoint);
+    let target = String(this.context.workspaceState.get(STATE.target, "") || "");
+    if (!target) {
+      await this.chooseTarget();
+      target = String(this.context.workspaceState.get(STATE.target, "") || "");
+      if (!target) return;
+    }
+    const approved = await vscode.window.showWarningMessage(
+      "准备官方 EmberProbe 的 XR 直连集成？",
+      {
+        modal: true,
+        detail: [
+          `探针：${probe.serial || probe.name || endpoint.endpoint}`,
+          `端点：${endpoint.endpoint}`,
+          `OpenOCD 目标：${target}`,
+          "",
+          "将执行：",
+          "1. 把官方已安装的 OpenOCD 复制到 XR ProbeBridge 自己的存储目录（官方文件只读，不修改）。",
+          "2. 在助手副本里生成直连 xr-openocd.cfg，并为 STM32G4 补 -ap-num 0。",
+          "3. 写入当前工作区的公开设置：emberprobe.backend、openocdPath、xrdap.spec。",
+          "4. 首次仍需你在官方 EmberProbe 侧栏手动选择 xr-openocd.cfg。",
+          "",
+          "继续前请先停止官方采样/调试。"
+        ].join("\n")
+      },
+      "继续准备"
+    );
+    if (!approved) return;
+    const runtime = await this._ensureManagedRuntime();
+    const assets = await prepareManagedFiles(runtime, {
+      host: endpoint.host,
+      port: endpoint.port,
+      targetFile: target,
+      log: (line) => this.log(line)
+    });
+    const config = vscode.workspace.getConfiguration(OFFICIAL_SECTION);
+    let backup = this.context.workspaceState.get(STATE.integrationBackup, undefined);
+    if (!backup) {
+      backup = {};
+      for (const key of ["backend", "openocdPath", "xrdap.spec"]) {
+        const inspected = config.inspect(key);
+        backup[key] = inspected && inspected.workspaceValue !== undefined ? inspected.workspaceValue : null;
+      }
+      await this.context.workspaceState.update(STATE.integrationBackup, backup);
+    }
+    await config.update("backend", "openocd", vscode.ConfigurationTarget.Workspace);
+    await config.update("openocdPath", runtime.executable, vscode.ConfigurationTarget.Workspace);
+    await config.update("xrdap.spec", toXrdapSpec(probe), vscode.ConfigurationTarget.Workspace);
+    this.log(`官方集成设置已写入：backend=openocd, openocdPath=${runtime.executable}, xrdap.spec=${toXrdapSpec(probe)}`);
+    this.log(`接口配置：${assets.interfacePath}；AP 修正：${JSON.stringify(assets.apPatch)}`);
+    this.output.show(true);
+    const choice = await vscode.window.showInformationMessage(
+      `XR ProbeBridge 已准备官方集成。请在官方 EmberProbe 侧栏手动选择调试器 xr-openocd.cfg；若采样，请确认左上角显示 XR-DAP，而不是 OpenOCD。`,
+      "打开 EmberProbe"
+    );
+    if (choice) {
+      try {
+        await vscode.commands.executeCommand("workbench.view.extension.mcu-vscode-container");
+      } catch {
+        /* The official container id can change; the information message still gives the steps. */
+      }
+    }
+    this.provider.refresh();
+  }
+
+  async restoreOfficial() {
+    const backup = this.context.workspaceState.get(STATE.integrationBackup, undefined);
+    if (!backup) {
+      void vscode.window.showInformationMessage("XR ProbeBridge：没有保存需要恢复的官方集成设置。");
+      return;
+    }
+    const approved = await vscode.window.showWarningMessage(
+      "撤销 XR ProbeBridge 写入的官方 EmberProbe 设置？",
+      { modal: true, detail: "将恢复第一次执行「准备官方 EmberProbe 集成」前的工作区设置：backend、openocdPath、xrdap.spec。助手自己的 OpenOCD 副本会保留。" },
+      "恢复原设置"
+    );
+    if (!approved) return;
+    const config = vscode.workspace.getConfiguration(OFFICIAL_SECTION);
+    for (const key of ["backend", "openocdPath", "xrdap.spec"]) {
+      const value = backup[key] === null || backup[key] === undefined ? undefined : backup[key];
+      await config.update(key, value, vscode.ConfigurationTarget.Workspace);
+    }
+    await this.context.workspaceState.update(STATE.integrationBackup, undefined);
+    this.log("已恢复官方 EmberProbe 的原始公开设置。");
+    this.provider.refresh();
+    void vscode.window.showInformationMessage("XR ProbeBridge：已恢复官方集成前的设置。");
+  }
+
+  _assertTrusted() {
+    if (!vscode.workspace.isTrusted) throw new Error("当前工作区未受信任；XR ProbeBridge 的烧录、固件升级和设置修改已禁用。");
+  }
+
+  async wifiStatus() {
+    const probe = this._requireSelection();
+    const status = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Window, title: "XR ProbeBridge：查询探针 Wi‑Fi…" },
+      () => this._withTcpClient(probe, (client) => client.wifiQuery())
+    );
+    this.log(`Wi‑Fi 状态：connected=${status.connected}, started=${status.started}, ssid=${JSON.stringify(status.ssid)}, ip=${status.ip}, rssi=${status.rssi}dBm`);
+    const label = status.connected ? "已连接" : status.started ? "正在连接" : "未连接";
+    void vscode.window.showInformationMessage(
+      `XR Wi‑Fi：${label} · SSID「${status.ssid || "（空）"}」 · IP ${status.ip || "-"} · ${status.rssi} dBm`
+    );
+    return status;
+  }
+
+  async wifiConfigure() {
+    const probe = this._requireSelection();
+    let current = null;
+    try {
+      current = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Window, title: "XR ProbeBridge：读取探针 Wi‑Fi 状态…" },
+        () => this._withTcpClient(probe, (client) => client.wifiQuery())
+      );
+    } catch (error) {
+      this.log(`读取当前 Wi‑Fi 状态失败，仍可手动输入新配置：${errorMessage(error)}`);
+    }
+    const ssid = await vscode.window.showInputBox({
+      title: "XR ProbeBridge：配置探针 Wi‑Fi（1/2）",
+      prompt: "要连接的热点名称（SSID，1–32 字节，2.4 GHz）",
+      value: current?.ssid || "",
+      ignoreFocusOut: true,
+      validateInput: (value) => {
+        const length = Buffer.byteLength(String(value || ""), "utf8");
+        return length >= 1 && length <= 32 ? null : "SSID 必须是 1–32 字节";
+      }
+    });
+    if (ssid === undefined) return;
+    const password = await vscode.window.showInputBox({
+      title: "XR ProbeBridge：配置探针 Wi‑Fi（2/2）",
+      prompt: "WPA2 密码（8–63 字节）；开放网络请留空。密码只写入探针，不保存到磁盘或日志。",
+      password: true,
+      ignoreFocusOut: true,
+      validateInput: (value) => {
+        const length = Buffer.byteLength(String(value || ""), "utf8");
+        return length === 0 || (length >= 8 && length <= 63) ? null : "密码必须为空（开放网络）或 8–63 字节";
+      }
+    });
+    if (password === undefined) return;
+    const approved = await vscode.window.showWarningMessage(
+      "写入 XR 探针的 Wi‑Fi 配置？",
+      {
+        modal: true,
+        detail: `探针：${probe.serial || probe.endpoint}\nSSID：${ssid}\n\n探针会保存新的热点参数并重启 Wi‑Fi，当前网络连接会短暂中断。\n请先停止官方 EmberProbe 的采样/调试或其它探针客户端。`
+      },
+      "写入并重连"
+    );
+    if (!approved) return;
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: "XR ProbeBridge：写入探针 Wi‑Fi 配置…" },
+      () => this._withTcpClient(probe, (client) => client.wifiSave(ssid, password))
+    );
+    this.log(`已写入 Wi‑Fi 配置：SSID=${JSON.stringify(ssid)}（密码未记录）。探针将重启网络。`);
+    void vscode.window.showInformationMessage("XR ProbeBridge：Wi‑Fi 配置已写入探针。探针会短暂重启网络，之后重新扫描或按新地址连接。");
+  }
+
+  async wifiClear() {
+    const probe = this._requireSelection();
+    const approved = await vscode.window.showWarningMessage(
+      "清除 XR 探针保存的 Wi‑Fi 参数？",
+      {
+        modal: true,
+        detail: `探针：${probe.serial || probe.endpoint}\n\n清除后探针会重启网络并失去当前 Wi‑Fi 连接，之后需要重新配网。请先确认备用连接方式。`
+      },
+      "清除并重启网络"
+    );
+    if (!approved) return;
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: "XR ProbeBridge：清除探针 Wi‑Fi 配置…" },
+      () => this._withTcpClient(probe, (client) => client.wifiClear())
+    );
+    this.log("已清除 XR 探针保存的 Wi‑Fi 参数（探针将重启网络）。");
+    void vscode.window.showInformationMessage("XR ProbeBridge：已请求清除 Wi‑Fi 配置并重连。探针会短暂离线。");
+  }
+
+  async _pickFirmwareFile() {
+    const found = await vscode.workspace.findFiles("**/*.{elf,axf}", "**/{node_modules,.git,dist,out}/**", 200);
+    const items = [];
+    for (const uri of found) {
+      let mtime = 0;
+      try {
+        mtime = (await fsp.stat(uri.fsPath)).mtimeMs;
+      } catch {
+        /* ignore disappearing files */
+      }
+      items.push({
+        label: path.basename(uri.fsPath),
+        description: vscode.workspace.asRelativePath(uri),
+        detail: uri.fsPath,
+        mtime,
+        fsPath: uri.fsPath
+      });
+    }
+    items.sort((a, b) => b.mtime - a.mtime);
+    const browse = { label: "$(folder-opened) 浏览其它固件…", description: "选择 ELF/AXF 文件", browse: true };
+    let chosen;
+    if (items.length) {
+      chosen = await vscode.window.showQuickPick([...items, browse], {
+        placeHolder: "选择要烧录到目标的 Debug ELF/AXF 固件",
+        matchOnDescription: true
+      });
+    } else {
+      chosen = browse;
+    }
+    if (!chosen) return undefined;
+    let fsPath = chosen.fsPath;
+    if (chosen.browse) {
+      const selected = await vscode.window.showOpenDialog({
+        title: "选择要烧录到目标的固件",
+        canSelectMany: false,
+        openLabel: "使用此固件",
+        filters: { "ELF/AXF 固件": ["elf", "axf"] }
+      });
+      if (!selected || !selected[0]) return undefined;
+      fsPath = selected[0].fsPath;
+    }
+    if (!fsPath || !fs.existsSync(fsPath)) throw new Error("选择的固件文件不存在。");
+    await this.context.workspaceState.update(STATE.firmware, fsPath);
+    return fsPath;
+  }
+
+  async flashTarget() {
+    this._assertTrusted();
+    const probe = this._requireSelection();
+    const endpoint = this._tcpProbe(probe);
+    const runtime = await this._ensureManagedRuntime();
+    let target = String(this.context.workspaceState.get(STATE.target, "") || "");
+    if (!target) {
+      await this.chooseTarget();
+      target = String(this.context.workspaceState.get(STATE.target, "") || "");
+      if (!target) return;
+    }
+    const assets = await prepareManagedFiles(runtime, {
+      host: endpoint.host,
+      port: endpoint.port,
+      targetFile: target,
+      log: (line) => this.log(line)
+    });
+    const firmware = await this._pickFirmwareFile();
+    if (!firmware) return;
+    const args = buildFlashArgs({
+      scriptsRoot: runtime.scriptsRoot,
+      interfaceFile: INTERFACE_NAME,
+      targetFile: target,
+      firmware
+    });
+    const approved = await vscode.window.showWarningMessage(
+      "通过 XR ProbeBridge 自己的 OpenOCD 烧录目标 MCU？",
+      {
+        modal: true,
+        detail: `探针：${probe.serial || endpoint.endpoint}\n端点：${endpoint.endpoint}\n目标：${target}\n固件：${firmware}\n\n将擦除、写入、读回校验并复位目标 MCU。\n请先停止 EmberProbe 采样/调试和其它探针客户端。`
+      },
+      "烧录并校验"
+    );
+    if (!approved) return;
+    this.log(`[flash] ${runtime.executable} ${args.map((x) => JSON.stringify(x)).join(" ")}`);
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: "XR ProbeBridge：正在通过 XR 烧录目标固件…", cancellable: true },
+      async (progress, token) => {
+        const result = await runProcess(runtime.executable, args, {
+          cancellation: token,
+          onOutput: (text) => {
+            this.output.append(text);
+            const last = text
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .pop();
+            if (last) progress.report({ message: last.slice(0, 100) });
+          }
+        });
+        this.log(`[flash] OpenOCD 退出码 ${result.code}。`);
+      }
+    );
+    this.log("XR 烧录（OpenOCD program + verify + reset）成功。");
+    void vscode.window.showInformationMessage("XR ProbeBridge：烧录并校验成功，目标已复位。");
+  }
+
+  async _pickSerialPort() {
+    const ports = await listSerialPorts();
+    const manual = { label: "$(edit) 手动输入串口…", manual: true };
+    let selectedPort;
+    if (ports.length) {
+      const picked = await vscode.window.showQuickPick(
+        [...ports.map((port) => ({ label: port, description: "串口" })), manual],
+        { placeHolder: "选择 XR 探针的 USB/串口（烧录探针固件使用）" }
+      );
+      if (!picked) return undefined;
+      if (!picked.manual) selectedPort = picked.label;
+    }
+    if (selectedPort) return selectedPort;
+    return vscode.window.showInputBox({
+      title: "XR ProbeBridge：XR 探针串口",
+      prompt: "输入串口名，例如 COM5（不是目标 STM32 的调试串口）",
+      placeHolder: "COM5",
+      ignoreFocusOut: true,
+      validateInput: (text) => (SERIAL_PORT_RE.test(String(text || "").trim()) ? null : "串口名格式无效（例如 COM5 或 /dev/ttyUSB0）")
+    });
+  }
+
+  async flashProbeFirmware() {
+    this._assertTrusted();
+    const port = await this._pickSerialPort();
+    if (!port) return;
+    const chipPick = await vscode.window.showQuickPick(
+      ESP_PROBE_CHIPS.map((chip) => ({
+        label: chip,
+        description: chip === "esp32s3" ? "多数 XR-DAP-S3 / Lite 板" : ""
+      })),
+      { placeHolder: "选择 XR 探针本体使用的 ESP 芯片（不是目标 MCU）" }
+    );
+    if (!chipPick) return;
+    const firmwarePick = await vscode.window.showOpenDialog({
+      title: "选择 XR 探针的 ESP 固件 .bin（不是 STM32 目标固件）",
+      canSelectMany: false,
+      openLabel: "选择探针固件",
+      filters: { "ESP 探针固件": ["bin"] }
+    });
+    if (!firmwarePick || !firmwarePick[0]) return;
+    const baudPick = await vscode.window.showQuickPick(
+      ["921600", "460800", "115200"].map((baud) => ({ label: baud, description: baud === "921600" ? "推荐" : "" })),
+      { placeHolder: "选择烧录波特率" }
+    );
+    if (!baudPick) return;
+    const python = String(vscode.workspace.getConfiguration("xrProbeBridge").get("pythonPath", "python") || "python").trim() || "python";
+    const args = buildEsptoolFlashArgs({
+      chip: chipPick.label,
+      port: String(port).trim(),
+      firmware: firmwarePick[0].fsPath,
+      baud: Number(baudPick.label),
+      offset: "0x0"
+    });
+    const approved = await vscode.window.showWarningMessage(
+      "升级 XR 探针本体的 ESP 固件？",
+      {
+        modal: true,
+        detail: `串口：${port}\n芯片：${chipPick.label}\n文件：${firmwarePick[0].fsPath}\n\n这是烧录 XR 探针自身，不是烧录 STM32 目标 MCU。\n请确认镜像与板型匹配并先断开采样/调试；错误镜像可能导致探针无法启动。\n此 esptool 流程尚未在本版本实机验证。`
+      },
+      "烧录探针固件"
+    );
+    if (!approved) return;
+    this.log(`[probe-firmware] ${python} ${args.map((x) => JSON.stringify(x)).join(" ")}`);
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: "XR ProbeBridge：正在烧录 XR 探针 ESP 固件…", cancellable: true },
+      async (progress, token) => {
+        const result = await runProcess(python, args, {
+          cancellation: token,
+          onOutput: (text) => {
+            this.output.append(text);
+            const last = text
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .pop();
+            if (last) progress.report({ message: last.slice(0, 100) });
+          }
+        });
+        this.log(`[probe-firmware] esptool 退出码 ${result.code}。`);
+      }
+    );
+    this.log("XR 探针 ESP 固件烧录命令完成。");
+    void vscode.window.showInformationMessage("XR ProbeBridge：探针固件烧录完成。等待探针重启后重新扫描。");
+  }
+
+  showDiagnostics() {
+    const selected = this._selectedProbe();
+    const config = vscode.workspace.getConfiguration(OFFICIAL_SECTION);
+    const runtime = inspectManagedRuntime(this._managedRoot());
+    const target = String(this.context.workspaceState.get(STATE.target, "") || "");
+    const set = (key) => JSON.stringify(config.get(key, undefined));
+    const lines = [
+      "",
+      "========== XR ProbeBridge 诊断 ==========",
+      `时间: ${new Date().toLocaleString()}`,
+      `扩展版本: ${this.context.extension?.packageJSON?.version || "?"}；VS Code: ${vscode.version}`,
+      `工作区: ${vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath).join(", ") || "（无）"}`,
+      `工作区受信任: ${vscode.workspace.isTrusted}`,
+      `官方 EmberProbe 已安装: ${Boolean(vscode.extensions.getExtension(OFFICIAL_EXTENSION_ID))}`,
+      `当前探针: ${selected ? `${selected.kind} ${selected.endpoint} ${selected.serial || ""}` : "（未选择）"}`,
+      `已保存探针数: ${this._knownProbes().length}`,
+      `MCU 目标: ${target || "（未选择）"}`,
+      `官方设置: backend=${set("backend")}，openocdPath=${set("openocdPath")}，xrdap.spec=${set("xrdap.spec")}`,
+      `助手 OpenOCD 副本: ${runtime.installed ? runtime.root : "（尚未安装）"}`,
+      runtime.installed ? `助手 OpenOCD 目标 AP 修正: ${runtime.g4Patched ? "stm32g4x.cfg 已包含 -ap-num 0" : "未检测到 STM32G4 AP 修正"}` : "",
+      runtime.installed ? `直连接口文件: ${INTERFACE_NAME} 是否存在: ${fs.existsSync(runtime.interfaceFile)}` : "",
+      `官方集成状态: ${this._integrationState(selected).summary}`,
+      "",
+      "判读提示:",
+      "  1. 硬件后端按钮显示 OpenOCD 是正常的（XR-DAP 是自动叠加层）；实际是否生效看波形窗口左上角。",
+      "  2. 左上角显示 XR-DAP 且实际 kHz：原生高速采样已生效。",
+      "  3. 左上角显示 OpenOCD 且只有几十 Hz：先停止采样，检查官方设置与目标脚本 -ap-num。",
+      "  4. 官方“已连接调试器”对 Wi-Fi/TCP 显示“接口脚本自行选择设备”是正常的。",
+      "  5. 在官方侧栏手动选: 硬件后端 OpenOCD / 调试器 xr-openocd.cfg / 对应 MCU 目标。",
+      "  6. 助手不能替你写官方私有 workspaceState，也不能替你操作官方下拉框。",
+      "  7. 官方更新可能重建其 globalStorage；助手副本位于自己的 globalStorage，不受其影响。",
+      "",
+      "许可证: XR ProbeBridge 原创代码 MIT；OpenOCD 等第三方组件保留各自许可证。",
+      "=========================================="
+    ].filter((line) => line !== "");
+    this.output.show(true);
+    for (const line of lines) this.output.appendLine(line);
+    void vscode.window.showInformationMessage("XR ProbeBridge 诊断已输出到 Output 面板（XR ProbeBridge）。");
+  }
+}
+
+function activate(context) {
+  const output = vscode.window.createOutputChannel("XR ProbeBridge");
+  context.subscriptions.push(output);
+  const bridge = new XrProbeBridgeExtension(context, output);
+  bridge.register();
+  return bridge;
+}
+
+function deactivate() {
+  // All listeners and disposable resources are registered on context.subscriptions.
+}
+
+module.exports = { activate, deactivate, XrProbeBridgeExtension };

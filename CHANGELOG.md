@@ -1,0 +1,43 @@
+# Changelog
+
+## 0.1.0 — 2026-12-27
+
+First development preview. This is an initial, partly unpackaged foundation and
+not a Marketplace release.
+
+### Added
+
+- Independent activity-bar view `XR ProbeBridge` and 12 registered commands.
+- Repainted "twin-flow signal bridge" brand artwork: two circular probe pads
+  linked by two interwoven, rounded cyan-to-green gradient flow lines on a
+  slightly deeper navy `#101B36` background. Vector source in `media/icon.svg`,
+  rendered PNG via `npm run icon`, and a matching monochrome activity-bar SVG.
+- XR probe discovery: mDNS `_xrdap._tcp.local`, Windows USB CMSIS-DAP PnP
+  inventory, endpoint parsing and manual address entry. Existing
+  `emberprobe.xrdap.spec` / legacy `xrEndpoint` TCP settings seed the list.
+- Managed OpenOCD installation copied from the user's extracted official
+  EmberProbe runtime into XR ProbeBridge's own global storage.
+- Generation of a direct-TCP `scripts/interface/xr-openocd.cfg` (no localhost
+  3246 bridge) and STM32G4 AP correction (`-ap-num 0`).
+- Public EmberProbe integration: writes `backend`, `openocdPath` and
+  `xrdap.spec`; saves original workspace values; restores them on demand.
+- XR Wi-Fi vendor commands over CMSIS-DAP TCP: query, save/reconnect and clear,
+  using command `0x86`; passwords are not logged or persisted.
+- Own XR target flash command (`program + verify + reset exit`) using the
+  helper-managed OpenOCD and cancellation support.
+- Optional ESP probe firmware flash flow via user-installed `python -m esptool`
+  (experimental, not hardware-validated in this version).
+- Diagnostics output and safe secret-free logging.
+- Unit tests for protocol framing, Wi-Fi request/response, synthetic mDNS,
+  target-config patching, managed runtime copying, esptool arguments, discovery
+  merging and extension activation.
+
+### Known limitations
+
+- No standalone VS Code debug adapter yet (`XR 调试` still uses official
+  EmberProbe's debugger in this preview).
+- Automatic managed integration is implemented for Wi-Fi/TCP probes only. USB
+  discovery is listed, but automatic USB integration and own USB flashing need
+  hardware validation.
+- Hardware validation status for this codebase is recorded in its project
+  README; unit-test coverage is not a substitute for real-board acceptance.

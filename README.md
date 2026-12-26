@@ -1,0 +1,199 @@
+# XR ProbeBridge
+
+**连接探针 · 配置网络 · 调试目标**
+
+一个独立的 XR-DAP 探针 VS Code 辅助插件，提供设备发现、Wi‑Fi 配置、固件维护、OpenOCD 集成和调试诊断。
+
+<p align="center"><img src="media/icon.png" width="220" alt="XR ProbeBridge 图标"></p>
+
+> **开发预览版 0.1.0。** 本项目是独立的第三方项目，不是 EmberProbe 或 XRDAP-ESP 的官方发布。XR ProbeBridge 不修改已安装的官方 EmberProbe 文件，也不复用它的扩展 ID。自动 Wi‑Fi/TCP 集成链路已有实测依据，但打包后的扩展仍需完成文末列出的验收检查。
+
+[GitHub 仓库](https://github.com/yang3322oyr/XR-ProbeBridge) · [问题反馈](https://github.com/yang3322oyr/XR-ProbeBridge/issues)
+
+## 获取与安装
+
+本仓库提供源代码和原创矢量资源，当前版本尚未发布到 VS Code Marketplace；VSIX 安装包是本地构建产物，不提交到仓库。
+
+```powershell
+git clone https://github.com/yang3322oyr/XR-ProbeBridge.git
+cd XR-ProbeBridge
+npm install
+```
+
+打开目录后按 F5 可在扩展开发主机中运行。需要本地 VSIX 时：
+
+```powershell
+npx @vscode/vsce package --no-dependencies --out xr-probe-bridge-0.1.0.vsix
+code --install-extension .\xr-probe-bridge-0.1.0.vsix
+```
+
+正式发布前，请把 `package.json` 中的占位发布者 `local-dev` 替换成你自己的 Marketplace 发布者 ID。
+
+## 解决什么问题
+
+官方 EmberProbe 扩展可以照常更新。XR ProbeBridge 作为独立扩展与它并存，只负责 XR 特有的部分：
+
+- 发现 XR-DAP 探针：mDNS、USB PnP 设备清单、手动填写 `host:port`，或使用工作区 EmberProbe 设置中已有的端点；
+- 为官方 OpenOCD 生成直连的 CMSIS-DAP TCP 接口文件 `xr-openocd.cfg`，不再需要旧版 `127.0.0.1:3246` 转发桥；
+- 准备一份由 XR ProbeBridge 自己管理的 OpenOCD 副本，并为 STM32G4 补上 `-ap-num 0`，让官方原生 XR-DAP 采样能够接管；
+- 写入公开的工作区设置 `emberprobe.backend`、`emberprobe.openocdPath` 和 `emberprobe.xrdap.spec`，并支持备份和恢复；
+- 通过厂商命令 `0x86` 查询、保存和清除探针的 Wi‑Fi 配置；
+- 使用 XR ProbeBridge 自己的 OpenOCD 命令烧录目标 MCU 的 ELF/AXF；
+- 可选地通过用户自己安装的 `python -m esptool` 烧录探针本体的 ESP 固件；
+- 输出诊断信息，帮助区分 `Backend: OpenOCD` 回退和真正的 `Backend: XR-DAP` 采样。
+
+更完整的需求文档和官方扩展问题记录保存在本地工作区的上一级 `XR_` 目录中，不包含在本 GitHub 仓库内。
+
+## 环境要求
+
+- Windows x64 上的 VS Code 1.85 或更高版本（其它平台尚未验证）。
+- 已安装官方 **EmberProbe**（`bakesheep.emberprobe`）。官方扩展至少要运行过一次，并已将其内置 OpenOCD 运行时解压到 EmberProbe 的 `globalStorage`。XR ProbeBridge 会把该运行时复制到自己的存储目录，绝不写入 EmberProbe 的安装目录或运行时目录。
+- 使用 Wi‑Fi 功能时：XR-DAP 探针与电脑在同一局域网，且 TCP 3241 端口可达。
+- 烧录目标时：已准备对应目标芯片的 Debug `.elf` 或 `.axf` 固件。
+- 可选的探针固件升级流程：Python 环境中有 `esptool` 并位于 `PATH` 中，或设置 `xrProbeBridge.pythonPath`。
+
+## 使用方法
+
+1. 打开要使用的 MCU 工程工作区，并先停止正在运行的 EmberProbe 采样或调试会话。
+2. 点击活动栏中的 **XR ProbeBridge** 图标。
+3. 点击 **扫描 XR 探针**。如果探针正忙、无法响应 mDNS，可使用 **手动添加探针地址…**，例如输入 `10.241.194.52:3241`。
+4. 在树视图中点击要使用的探针，将其设为当前探针。
+5. 点击 **选择 OpenOCD MCU 目标…**，选择例如 `stm32g4x.cfg`。
+6. 点击 **准备官方 EmberProbe 集成**，它会：
+   - 把官方 OpenOCD 运行时复制到 XR ProbeBridge 自己的 `globalStorage`；
+   - 写入 `scripts/interface/xr-openocd.cfg`，直接连接所选探针端点；
+   - 在托管副本的 `scripts/target/stm32g4x.cfg` 中补上 `-ap-num 0`；
+   - 保存 `backend`、`openocdPath`、`xrdap.spec` 原来在工作区中的值，然后写入新的公开设置。
+7. **在官方 EmberProbe 侧栏中需要手动操作一次：** 选择硬件后端 OpenOCD、调试器 **`xr-openocd.cfg`**，以及 MCU 目标 `stm32g4x.cfg`。VS Code 不向其它扩展开放官方扩展的私有 `workspaceState`，因此 XR ProbeBridge 不会假装能替你操作这个下拉框。“已连接调试器”保持为空，或显示“接口脚本自行选择设备，不能在此选择”，对于 TCP 探针来说都是正常的。
+8. 之后照常用官方 EmberProbe 的 **下载程序 / 烧录** 或 **复位调试**。要查看实时变量时开始采样，然后看 **波形窗口左上角**：必须显示 `XR-DAP | …Hz`。如果显示 `OpenOCD | …Hz`，说明原生 XR-DAP 没有接管；此时运行 **显示连接诊断**，并对照下面的排障清单。
+9. 如果只想撤销写入 EmberProbe 的设置，运行 **撤销官方集成设置**。助手自己的 OpenOCD 副本会保留。
+
+### 使用 XR ProbeBridge 自己的按钮
+
+- **XR 烧录目标固件…** 在用户明确确认后，运行本扩展托管的命令：
+
+  ```text
+  openocd.exe -s <scripts> -f interface/xr-openocd.cfg -f target/<target> -c "program {<firmware>} verify reset exit"
+  ```
+
+  扩展不会经过 shell 执行，取消操作时只结束它自己启动的子进程。
+- 完全独立的 **XR 调试适配器** 计划在后续版本实现。0.1.0 中请继续使用官方 EmberProbe 的调试器；上面配置好的官方按钮和直连 OpenOCD 接口就是当前受支持的使用路径。
+
+### Wi‑Fi 与探针固件维护
+
+- **查询 XR 探针 Wi‑Fi 状态**：显示是否启动/已连接、SSID、IP 和 RSSI。
+- **配置 XR 探针 Wi‑Fi…**：通过密码遮罩输入框询问 SSID 和密码，密码不会写入日志或设置；然后发送厂商命令 `0x86`。
+- **清除 XR 探针已保存的 Wi‑Fi**：清除探针保存的热点参数。
+- **升级 XR 探针 ESP 固件…**：烧录的是 **探针自身的 ESP 芯片**，不是目标 MCU。它调用用户 Python 环境中的 `python -m esptool --chip … --port … --baud … write_flash 0x0 <probe-firmware.bin>`。该流程在完成真实硬件验证前保持“实验性”标记。
+
+所有访问探针的命令都要求探针空闲。请先停止采样、调试、Keil/CLion/Ozone 或其它窗口的占用。XR 探针同一时间只接受一个客户端。
+
+## 命令
+
+| 命令 | 用途 |
+| --- | --- |
+| `XR ProbeBridge: 扫描 XR 探针` | mDNS + USB PnP 扫描，同时保留手动添加的端点和设置中已有的地址 |
+| `手动添加探针地址` | 手动添加 `host[:port]` |
+| `选择当前探针` | 从已知探针中选择 |
+| `选择 OpenOCD MCU 目标` | 从托管的 OpenOCD 中选择 `target/*.cfg` |
+| `准备官方 EmberProbe 集成` | 复制托管运行时、修正 STM32G4 AP、写入 EmberProbe 公开设置 |
+| `撤销官方集成设置` | 恢复上述三个设置在工作区中原有的值 |
+| `查询 XR 探针 Wi‑Fi 状态` | 厂商命令 `0x86/0`：状态、SSID、IP、RSSI |
+| `配置 XR 探针 Wi‑Fi` | 厂商命令 `0x86/1`：保存 SSID/密码，探针重启网络 |
+| `清除 XR 探针已保存的 Wi‑Fi` | 厂商命令 `0x86/2/0xA5`：清除凭据 |
+| `XR 烧录目标固件` | 使用自己的 OpenOCD 执行 `program + verify + reset exit` |
+| `升级 XR 探针 ESP 固件` | 烧录探针本体，使用 esptool，实验性功能 |
+| `显示 XR ProbeBridge 诊断` | 在输出面板显示诊断报告与检查清单 |
+
+## 设置
+
+| 设置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `xrProbeBridge.pythonPath` | `python` | 探针固件升级流程中运行 `python -m esptool` 所使用的 Python 可执行文件。 |
+
+官方的 `emberprobe.backend`、`emberprobe.openocdPath` 和 `emberprobe.xrdap.spec` 这三个工作区设置只会在用户确认后由 **准备官方 EmberProbe 集成** 写入，并可由 **撤销官方集成设置** 恢复。
+
+## 排障
+
+### 官方采样只有 14–77 Hz，速率提示显示 `Backend: OpenOCD`
+
+这是官方 OpenOCD 轮询，不是原生 XR-DAP。先停止采样。STM32G4 上最常见的阻塞原因是官方内置的 `stm32g4x.cfg` 创建 Cortex‑M 目标时没有写 AP 编号。XR ProbeBridge 的托管副本会改为：
+
+```tcl
+target create $_TARGETNAME cortex_m -endian $_ENDIAN -dap $_CHIPNAME.dap -ap-num 0
+```
+
+重新执行 **准备官方 EmberProbe 集成**，再开始采样，确认波形窗口左上角显示 `XR-DAP`。在参考环境中完成此修正后，两个变量不限速实测约为 4.8–6.1 kHz。
+
+### 选择“XR-DAP”后仍显示“硬件后端 OpenOCD”
+
+这是正常的。XR‑DAP 是在 OpenOCD 主后端上自动叠加的层，按钮上的硬件后端标签不能证明它已生效。请看波形速率提示中的 `Backend: XR-DAP`，或波形左上角的 `XR-DAP | …Hz`。
+
+### 侧栏显示“实际 20 Hz”，但波形速度很快
+
+侧栏本来就以 20 Hz 为目标；波形窗口有自己的实际速率，以波形窗口显示为准。`emberprobe.sampleFrequencyHz=200` 只是默认值或上限，不是保证吞吐量。“不限速”的实际速度受当前生效的后端限制。
+
+### “已连接调试器”为空 / 显示“接口脚本自行选择设备”
+
+官方只在该列表中枚举本机 USB 探针。TCP/Wi‑Fi 端点由 OpenOCD 接口脚本 `xr-openocd.cfg` 选择，不走这个列表，因此不是连接失败。若使用 USB 模式，原生 CMSIS‑DAP USB 探针应出现在官方列表中；本预览版尚未验证 USB 路径。
+
+### 请求超时或探针忙
+
+停止所有其它占用者：官方采样/调试、另一个 VS Code 窗口、Keil/CLion/Ozone、另一个 OpenOCD。等待后重试；如果仍失败，可给探针重新上电。探针设计上同一时间只允许一个客户端。
+
+### 官方更新后 XR 又变慢了
+
+XR ProbeBridge 把 OpenOCD 复制到自己的存储目录，所以官方重新解压运行时不会擦掉助手副本。如果你仍使用手动修改过的官方缓存，那不受支持，更新时会被覆盖。运行诊断后重新执行 **准备官方 EmberProbe 集成**，切回托管副本即可。
+
+### Wi‑Fi 密码如何处理
+
+密码只存在于输入字符串和 `0x86` 请求字节中，不会写入日志、工作区设置或遥测。扩展没有任何遥测；日志里只记录 SSID 和状态。
+
+## 开发
+
+不需要构建步骤，也没有运行时 npm 依赖：纯 CommonJS，仅使用 Node.js 内置模块。运行：
+
+```powershell
+npm test
+npm run check
+```
+
+`npm test` 会运行离线单元测试，覆盖：解析、DAP TCP 帧编解码、用模拟服务器交换 Wi‑Fi 命令、mDNS 解析、AP 修正幂等性、在临时目录复制并修改托管运行时、esptool 参数和扩展激活流程。测试不会烧录硬件。
+
+图标以矢量文件 `media/icon.svg` 为唯一源文件。开发环境执行 `npm install` 安装 `@resvg/resvg-js` 后，运行 `npm run icon` 即可重新渲染 `media/icon.png`；该依赖仅用于生成图标，不会打进 VSIX，扩展运行时不需要它。
+
+要在 VS Code 中调试：打开本目录并按 F5（运行扩展），或者打包为 VSIX。正式发布前，请把占位发布者 `local-dev` 替换为你在 Marketplace 注册的发布者 ID。
+
+## 架构
+
+```text
+src/extension.js          VS Code 命令、树视图、操作确认、设置备份
+src/probeTree.js          活动栏 TreeView
+src/core/endpoint.js      探针端点解析 / emberprobe.xrdap.spec 格式化
+src/core/protocol.js      DAP-over-TCP 帧编解码 + XR 厂商 0x86 命令
+src/core/mdns.js          无第三方依赖的 mDNS 查询/解析
+src/core/discovery.js     mDNS/USB/手动地址合并、串口列表
+src/core/openocd.js       托管运行时复制、直连接口、AP 修正、烧录参数
+src/core/esptool.js       探针 ESP 固件参数构造
+src/core/process.js       不经过 shell 的子进程执行与取消支持
+```
+
+XR ProbeBridge 不写入 EmberProbe 的私有 `workspaceState` 或状态数据库，只在用户确认后修改公开的工作区设置。
+
+## 许可与归属
+
+原创代码采用 MIT 许可，见 `LICENSE`。XR ProbeBridge 是非官方项目，与 EmberProbe、XRDAP-ESP 的作者没有隶属关系，也未获其背书。
+
+项目图标是重新绘制的原创矢量图：背景由原来的深海军蓝微调为更深的 `#101B36`；两条圆角流线在两枚圆形探针焊盘之间起伏交织，采用青色 → 薄荷绿 → 亮绿渐变，形成简约的“双流信号桥”图案。源文件为 `media/icon.svg`，`media/icon.png` 由 `scripts/render_icon.cjs` 从矢量源渲染；活动栏使用同一图案重新绘制坐标后的单色 SVG。没有描摹或复用参考图的路径。
+
+助手可能为了本地使用而复制用户已有的 OpenOCD 运行时。OpenOCD 以及 EmberProbe 修改过的目标脚本仍受各自许可证约束（OpenOCD 和部分目标脚本为 GPL-2.0-or-later），不会被重新标成 MIT。详见 `THIRD_PARTY_NOTICES.md`。上游项目：
+
+- EmberProbe — https://github.com/BakeSheep/EmberProbe-MCU-Flash-Debug （MIT）
+- XRDAP-ESP — https://github.com/Jiu-xiao/XRDAP-ESP （Apache-2.0）
+
+## 验收状态
+
+- [x] 解析、帧编解码、模拟 Wi‑Fi 交换、mDNS 解析、AP 修正幂等性、托管运行时复制、烧录参数和激活流程的单元测试。
+- [x] 参考环境中的前置人工实验：使用官方 0.9.6 直连 OpenOCD TCP 烧录/校验目标成功；补上 AP 修正后，官方采样从 OpenOCD 回退（约 14–77 Hz）变为 XR-DAP（约 4.8–6.1 kHz）。
+- [ ] 本打包扩展的完整 VS Code 界面点击验收和硬件验收：Wi‑Fi 查询/保存/清除、自己的烧录命令、探针固件流程、在全新工作区中恢复设置。
+- [ ] 独立调试适配器（计划中）；USB 硬件路径（计划验证）。

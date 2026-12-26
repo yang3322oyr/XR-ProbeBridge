@@ -1,0 +1,147 @@
+{
+  "name": "xr-probe-bridge",
+  "displayName": "XR ProbeBridge",
+  "description": "An independent VS Code companion for XR-DAP probes, providing device discovery, Wi-Fi configuration, firmware management, OpenOCD integration and debugging diagnostics.",
+  "version": "0.1.0",
+  "publisher": "local-dev",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yang3322oyr/XR-ProbeBridge.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Debuggers",
+    "Other"
+  ],
+  "keywords": [
+    "XR-DAP",
+    "XRDAP",
+    "XR ProbeBridge",
+    "MCU",
+    "embedded",
+    "OpenOCD",
+    "probe",
+    "Wi-Fi"
+  ],
+  "icon": "media/icon.png",
+  "main": "./src/extension.js",
+  "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "XR ProbeBridge can run OpenOCD and esptool and update workspace settings, so the workspace must be trusted."
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "xrProbeBridge",
+          "title": "XR ProbeBridge",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "xrProbeBridge": [
+        {
+          "id": "xrProbeBridge.main",
+          "name": "XR ProbeBridge"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "xrProbeBridge.scanProbes",
+        "title": "扫描 XR 探针",
+        "category": "XR ProbeBridge",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "xrProbeBridge.addProbe",
+        "title": "手动添加探针地址",
+        "category": "XR ProbeBridge"
+      },
+      {
+        "command": "xrProbeBridge.selectProbe",
+        "title": "选择当前探针",
+        "category": "XR ProbeBridge"
+      },
+      {
+        "command": "xrProbeBridge.chooseTarget",
+        "title": "选择 OpenOCD MCU 目标",
+        "category": "XR ProbeBridge"
+      },
+      {
+        "command": "xrProbeBridge.prepareOfficial",
+        "title": "准备官方 EmberProbe 集成",
+        "category": "XR ProbeBridge"
+      },
+      {
+        "command": "xrProbeBridge.restoreOfficial",
+        "title": "撤销官方集成设置",
+        "category": "XR ProbeBridge"
+      },
+      {
+        "command": "xrProbeBridge.wifiStatus",
+        "title": "查询 XR 探针 Wi-Fi 状态",
+        "category": "XR ProbeBridge"
+      },
+      {
+        "command": "xrProbeBridge.wifiConfigure",
+        "title": "配置 XR 探针 Wi-Fi",
+        "category": "XR ProbeBridge"
+      },
+      {
+        "command": "xrProbeBridge.wifiClear",
+        "title": "清除 XR 探针已保存的 Wi-Fi",
+        "category": "XR ProbeBridge"
+      },
+      {
+        "command": "xrProbeBridge.flashTarget",
+        "title": "XR 烧录目标固件",
+        "category": "XR ProbeBridge"
+      },
+      {
+        "command": "xrProbeBridge.flashProbeFirmware",
+        "title": "升级 XR 探针 ESP 固件",
+        "category": "XR ProbeBridge"
+      },
+      {
+        "command": "xrProbeBridge.showDiagnostics",
+        "title": "显示 XR ProbeBridge 诊断",
+        "category": "XR ProbeBridge"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "xrProbeBridge.scanProbes",
+          "when": "view == xrProbeBridge.main",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "XR ProbeBridge",
+      "properties": {
+        "xrProbeBridge.pythonPath": {
+          "type": "string",
+          "default": "python",
+          "description": "用于运行 `python -m esptool` 的 Python 可执行文件。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node test/run.js",
+    "check": "node scripts/check.js",
+    "icon": "node scripts/render_icon.cjs"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2"
+  }
+}
