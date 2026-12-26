@@ -23,6 +23,7 @@ const {
   recordsToProbes
 } = require("../src/core/mdns");
 const { dedupeProbes, mergeScanResults, sanitizeProbe, scanProbes } = require("../src/core/discovery");
+const { buildViewModel } = require("../src/core/viewModel");
 const {
   buildFlashArgs,
   ensureApNumber,
@@ -335,7 +336,27 @@ test("discovery: remembered addresses stay offline until a live scan returns the
   assert.equal(sanitizeProbe(merged[0]).lastSeen, "2026-12-27T07:10:00.000Z");
 });
 
-test("extension: activation registers commands and tree without touching any hardware", async () => {
+test("view model: offline selection is distinct from other probes found online", () => {
+  const old = { kind: "wifi", endpoint: "10.0.0.8:3241", serial: "OLD", online: false };
+  const live = { kind: "wifi", endpoint: "10.0.0.9:3241", serial: "NEW", chip: "esp32s3", fw: "0.7.0", online: true };
+  const mixed = buildViewModel(
+    { selected: old, probes: [old, live], hasScanned: true, integration: { level: "warning", summary: "未集成" } },
+    "0.2.0"
+  );
+  assert.equal(mixed.status.tone, "history");
+  assert.equal(mixed.status.heading, "当前选择未在线");
+  assert.match(mixed.status.hint, /本次扫描确认 1 个探针在线/);
+  assert.equal(mixed.counts.online, 1);
+  const noSelection = buildViewModel(
+    { selected: null, probes: [live], hasScanned: true, integration: { level: "info", summary: "未准备" } },
+    "0.2.0"
+  );
+  assert.equal(noSelection.status.heading, "检测到 1 个在线探针");
+  assert.match(noSelection.status.primary, /从下方在线列表选择/);
+  assert.equal(noSelection.canSelect, true);
+});
+
+test("extension: activation registers commands and webview without touching any hardware", async () => {
   const Module = require("node:module");
   const originalLoad = Module._load;
   const commandIds = [];
@@ -357,7 +378,19 @@ test("extension: activation registers commands and tree without touching any har
       this.id = id;
     }
   }
+  class FakeUri {
+    constructor(fsPath) {
+      this.fsPath = fsPath;
+      this.scheme = "file";
+    }
+    toString() {
+      return this.fsPath;
+    }
+  }
+  FakeUri.joinPath = (base, ...parts) => new FakeUri(path.join(base.fsPath, ...parts));
   const outputLines = [];
+  const executedCommands = [];
+  const registeredWebviewProviders = [];
   const fakeVscode = {
     EventEmitter: FakeEventEmitter,
     TreeItem: FakeTreeItem,
@@ -366,10 +399,14 @@ test("extension: activation registers commands and tree without touching any har
     ProgressLocation: { Window: 10, Notification: 15 },
     ConfigurationTarget: { Workspace: 2 },
     MarkdownString: class {},
+    Uri: FakeUri,
     version: "1.85.0",
     window: {
       createOutputChannel: () => ({ appendLine: (line) => outputLines.push(line), append() {}, show() {}, dispose() {} }),
-      registerTreeDataProvider: () => ({ dispose() {} }),
+      registerWebviewViewProvider: (id, provider) => {
+        registeredWebviewProviders.push({ id, provider });
+        return { dispose() {} };
+      },
       showWarningMessage: async () => undefined,
       showErrorMessage: async () => undefined,
       showInformationMessage: async () => undefined
@@ -384,7 +421,10 @@ test("extension: activation registers commands and tree without touching any har
         commandIds.push(id);
         return { dispose() {} };
       },
-      executeCommand: async () => undefined
+      executeCommand: async (...args) => {
+        executedCommands.push(args);
+        return undefined;
+      }
     },
     extensions: { getExtension: () => undefined }
   };
@@ -399,7 +439,8 @@ test("extension: activation registers commands and tree without touching any har
     const backing = new Map();
     const context = {
       subscriptions: [],
-      extension: { packageJSON: { version: "0.1.1" } },
+      extension: { packageJSON: { version: "0.2.0" } },
+      extensionUri: new FakeUri(path.join(__dirname, "..")),
       globalStorageUri: { fsPath: path.join(os.tmpdir(), "xr-probe-bridge-unused-storage") },
       workspaceState: {
         get: (key, fallback) => (backing.has(key) ? backing.get(key) : fallback),
@@ -409,11 +450,17 @@ test("extension: activation registers commands and tree without touching any har
     const bridge = extension.activate(context);
     assert.equal(commandIds.length, 12);
     assert.ok(commandIds.includes("xrProbeBridge.prepareOfficial"));
+    assert.deepEqual(registeredWebviewProviders.map((entry) => entry.id), ["xrProbeBridge.main"]);
+    assert.equal(registeredWebviewProviders[0].provider, bridge.provider);
     assert.equal(bridge.uiState().selected, null);
     assert.equal(bridge.uiState().probes.length, 0);
-    const roots = bridge.provider.getChildren();
-    assert.ok(roots.some((item) => item.id === "group:official"));
     assert.ok(outputLines.some((line) => line.includes("已激活")));
+    let viewModel = buildViewModel(bridge.uiState(), "0.2.0");
+    assert.equal(viewModel.status.tone, "idle");
+    assert.equal(viewModel.status.heading, "尚未选择 XR 探针");
+    assert.equal(viewModel.counts.online, 0);
+    assert.equal(viewModel.counts.history, 0);
+    assert.equal(viewModel.canPrepareOfficial, false);
     // Saved selection/addresses from an earlier session are history, not proof
     // that a probe is connected after activation or after a failed scan.
     const stale = {
@@ -431,27 +478,33 @@ test("extension: activation registers commands and tree without touching any har
     assert.equal(ui.hasScanned, false);
     assert.equal(ui.selected.online, false);
     assert.equal(ui.probes[0].online, false);
-    let tree = bridge.provider.getChildren();
-    assert.equal(tree[0].label, "尚未确认探针在线");
-    assert.match(tree[0].description, /上次选择/);
-    assert.equal(tree.find((item) => item.id === "group:onlineProbes").label, "在线 XR 探针 (0)");
-    const savedTree = tree.find((item) => item.id === "group:offlineProbes");
-    assert.equal(savedTree.label, "历史/未验证地址 (1)");
-    assert.equal(savedTree.children[0].command, undefined, "history rows must not be selectable as current");
+    viewModel = buildViewModel(ui, "0.2.0");
+    assert.equal(viewModel.status.tone, "history");
+    assert.equal(viewModel.status.heading, "尚未确认探针在线");
+    assert.match(viewModel.status.primary, /上次选择/);
+    assert.equal(viewModel.counts.online, 0);
+    assert.equal(viewModel.counts.history, 1);
+    assert.equal(viewModel.historyProbes[0].selected, true);
+    assert.equal(viewModel.canAccessWifi, false);
+    assert.equal(viewModel.canPrepareOfficial, false);
     assert.throws(() => bridge._requireSelection(), /确认在线/);
     bridge._lastScanAt = "2026-12-27T07:10:00.000Z";
-    tree = bridge.provider.getChildren();
-    assert.equal(tree[0].label, "未发现在线 XR 探针");
-    assert.equal(tree.find((item) => item.id === "group:onlineProbes").label, "在线 XR 探针 (0)");
+    viewModel = buildViewModel(bridge.uiState(), "0.2.0");
+    assert.equal(viewModel.status.heading, "未发现在线 XR 探针");
+    assert.equal(viewModel.counts.online, 0);
     // Only a successful scan in this session may mark an endpoint online.
     bridge._liveProbeKeys = new Set(["10.0.0.9:3241"]);
     ui = bridge.uiState();
     assert.equal(ui.selected.online, true);
     assert.equal(ui.probes[0].online, true);
-    tree = bridge.provider.getChildren();
-    assert.match(tree[0].label, /^当前在线：/);
-    assert.equal(tree.find((item) => item.id === "group:onlineProbes").label, "在线 XR 探针 (1)");
-    assert.equal(tree.some((item) => item.id === "group:offlineProbes"), false);
+    viewModel = buildViewModel(ui, "0.2.0");
+    assert.equal(viewModel.status.tone, "online");
+    assert.equal(viewModel.status.heading, "当前在线探针");
+    assert.equal(viewModel.counts.online, 1);
+    assert.equal(viewModel.counts.history, 0);
+    assert.equal(viewModel.onlineProbes[0].selected, true);
+    assert.equal(viewModel.canAccessWifi, true);
+    assert.equal(viewModel.canPrepareOfficial, true);
     assert.equal(bridge._requireSelection().endpoint, "10.0.0.9:3241");
     bridge._liveProbeKeys = new Set();
     // VS Code keeps non-modal notifications pending until the user acts on or
@@ -464,6 +517,54 @@ test("extension: activation registers commands and tree without touching any har
     assert.equal(probeSelectionReturned, true, "selectProbe must not await a non-modal notification");
     const extensionSource = fs.readFileSync(path.join(__dirname, "..", "src", "extension.js"), "utf8");
     assert.ok(!/await\s+vscode\.window\.showInformationMessage/.test(extensionSource), "non-modal info notifications must not block the command busy lock");
+    // WebviewView smoke: strict CSP, state pushes and a whitelist-only command bridge.
+    let onWebviewMessage = null;
+    const postedMessages = [];
+    const webviewMock = {
+      options: {},
+      html: "",
+      cspSource: "vscode-webview://smoke",
+      asWebviewUri: (uri) => "https://resource.invalid/" + path.basename(uri.fsPath),
+      onDidReceiveMessage: (callback) => {
+        onWebviewMessage = callback;
+        return { dispose() {} };
+      },
+      postMessage: async (message) => {
+        postedMessages.push(message);
+        return true;
+      }
+    };
+    const viewMock = {
+      webview: webviewMock,
+      visible: true,
+      onDidChangeVisibility: () => ({ dispose() {} }),
+      onDidDispose: () => ({ dispose() {} })
+    };
+    bridge.provider.resolveWebviewView(viewMock);
+    assert.equal(webviewMock.options.enableScripts, true);
+    assert.match(webviewMock.html, /Content-Security-Policy/);
+    assert.ok(webviewMock.html.includes("probeView.js") && webviewMock.html.includes("probeView.css"));
+    assert.ok(!webviewMock.html.includes("unsafe-inline"), "webview must not allow unsafe-inline script");
+    await new Promise((resolve) => setImmediate(resolve));
+    let latestState = postedMessages.filter((message) => message.type === "state").pop();
+    assert.equal(latestState.viewModel.counts.online, 0);
+    assert.equal(latestState.viewModel.counts.history, 1);
+    onWebviewMessage({ type: "ready" });
+    onWebviewMessage({ type: "command", command: "evil.command" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(executedCommands.length, 0, "unrecognized webview commands must be ignored");
+    onWebviewMessage({ type: "command", command: "xrProbeBridge.showDiagnostics" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(executedCommands[0], ["xrProbeBridge.showDiagnostics"]);
+    onWebviewMessage({ type: "command", command: "xrProbeBridge.selectProbe", endpoint: "10.0.0.9:3241" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(executedCommands.length, 1, "stale history endpoint must not reach selectProbe");
+    bridge._liveProbeKeys = new Set(["10.0.0.9:3241"]);
+    onWebviewMessage({ type: "command", command: "xrProbeBridge.selectProbe", endpoint: "10.0.0.9:3241" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(executedCommands.length, 2);
+    assert.equal(executedCommands[1][0], "xrProbeBridge.selectProbe");
+    assert.equal(executedCommands[1][1].endpoint, "10.0.0.9:3241");
     for (const disposable of context.subscriptions) disposable?.dispose?.();
   } finally {
     Module._load = originalLoad;

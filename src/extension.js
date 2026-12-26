@@ -22,7 +22,7 @@ const {
 } = require("./core/openocd");
 const { ESP_PROBE_CHIPS, SERIAL_PORT_RE, buildEsptoolFlashArgs } = require("./core/esptool");
 const { runProcess } = require("./core/process");
-const { ProbeTreeProvider } = require("./probeTree");
+const { ProbeWebviewProvider } = require("./probeWebview");
 
 const OFFICIAL_EXTENSION_ID = "bakesheep.emberprobe";
 const OFFICIAL_SECTION = "emberprobe";
@@ -59,7 +59,11 @@ class XrProbeBridgeExtension {
     // history/candidates, never evidence that a probe is online right now.
     this._liveProbeKeys = new Set();
     this._lastScanAt = null;
-    this.provider = new ProbeTreeProvider(() => this.uiState(), (line) => this.log(line));
+    this.provider = new ProbeWebviewProvider({
+      getState: () => this.uiState(),
+      extensionUri: context.extensionUri,
+      executeCommand: (command, args = []) => vscode.commands.executeCommand(command, ...args)
+    });
   }
 
   log(message) {
@@ -70,7 +74,7 @@ class XrProbeBridgeExtension {
     const context = this.context;
     context.subscriptions.push(this.provider);
     context.subscriptions.push(
-      vscode.window.registerTreeDataProvider("xrProbeBridge.main", this.provider)
+      vscode.window.registerWebviewViewProvider("xrProbeBridge.main", this.provider)
     );
     const commands = {
       "xrProbeBridge.scanProbes": () => this.scanProbes(),
@@ -287,6 +291,13 @@ class XrProbeBridgeExtension {
     if (selected) {
       const fresh = probes.find((probe) => this._probeKey(probe) === this._probeKey(selected) && this._isProbeLive(probe));
       if (fresh) updatedSelected = fresh;
+      else if (live.length === 1) {
+        // The remembered selection is not online, but this scan found exactly
+        // one live probe (possibly the same hardware on a new IP). Make that
+        // verified probe current instead of leaving a stale selection around.
+        updatedSelected = probes.find((probe) => this._isProbeLive(probe)) || live[0];
+        this.log(`上次选择 ${selected.endpoint} 本次未发现；已切换到唯一在线探针 ${updatedSelected.endpoint}。`);
+      }
     } else if (live.length === 1) {
       updatedSelected = probes.find((probe) => this._isProbeLive(probe)) || live[0];
     }

@@ -6,7 +6,7 @@
 
 <p align="center"><img src="media/icon.png" width="220" alt="XR ProbeBridge 图标"></p>
 
-> **开发预览版 0.1.1。** 本项目是独立的第三方项目，不是 EmberProbe 或 XRDAP-ESP 的官方发布。XR ProbeBridge 不修改已安装的官方 EmberProbe 文件，也不复用它的扩展 ID。自动 Wi‑Fi/TCP 集成链路已有实测依据，但打包后的扩展仍需完成文末列出的验收检查。
+> **开发预览版 0.2.0。** 本项目是独立的第三方项目，不是 EmberProbe 或 XRDAP-ESP 的官方发布。XR ProbeBridge 不修改已安装的官方 EmberProbe 文件，也不复用它的扩展 ID。自动 Wi‑Fi/TCP 集成链路已有实测依据，但打包后的扩展仍需完成文末列出的验收检查。
 
 [GitHub 仓库](https://github.com/yang3322oyr/XR-ProbeBridge) · [问题反馈](https://github.com/yang3322oyr/XR-ProbeBridge/issues)
 
@@ -23,8 +23,8 @@ npm install
 打开目录后按 F5 可在扩展开发主机中运行。需要本地 VSIX 时：
 
 ```powershell
-npx @vscode/vsce package --no-dependencies --out xr-probe-bridge-0.1.1.vsix
-code --install-extension .\xr-probe-bridge-0.1.1.vsix
+npx @vscode/vsce package --no-dependencies --out xr-probe-bridge-0.2.0.vsix
+code --install-extension .\xr-probe-bridge-0.2.0.vsix
 ```
 
 正式发布前，请把 `package.json` 中的占位发布者 `local-dev` 替换成你自己的 Marketplace 发布者 ID。
@@ -57,7 +57,7 @@ code --install-extension .\xr-probe-bridge-0.1.1.vsix
 1. 打开要使用的 MCU 工程工作区，并先停止正在运行的 EmberProbe 采样或调试会话。
 2. 点击活动栏中的 **XR ProbeBridge** 图标。
 3. 点击 **扫描 XR 探针**。如果探针正忙、无法响应 mDNS，可使用 **手动添加探针地址…**，例如输入 `10.241.194.52:3241`。
-4. 在树视图中点击要使用的探针，将其设为当前探针。
+4. 在“在线 XR 探针”卡片中点击要使用的探针，将其设为当前探针。
 5. 点击 **选择 OpenOCD MCU 目标…**，选择例如 `stm32g4x.cfg`。
 6. 点击 **准备官方 EmberProbe 集成**，它会：
    - 把官方 OpenOCD 运行时复制到 XR ProbeBridge 自己的 `globalStorage`；
@@ -88,7 +88,13 @@ code --install-extension .\xr-probe-bridge-0.1.1.vsix
 
 所有访问探针的命令都要求探针空闲。请先停止采样、调试、Keil/CLion/Ozone 或其它窗口的占用。XR 探针同一时间只接受一个客户端。
 
-### “在线探针”和历史地址
+### 卡片式侧栏与在线状态
+
+从 **0.2.0** 起，侧栏改为类似 EmberProbe 的卡片式布局：探针状态卡用绿色表示“当前在线探针”、用琥珀色表示“未发现在线 / 上次选择”；端点、类型、芯片和固件放在小方格中；主操作使用整行蓝色按钮，手动地址、MCU 目标、诊断、Wi‑Fi 与维护等操作用双列方格按钮；在线探针和历史地址各自成为独立卡片。界面使用 VS Code 主题变量，并适配浅色主题。
+
+没有在线 Wi‑Fi/TCP 探针时，“准备官方集成”、Wi‑Fi 查询/配置/清除和目标烧录按钮会灰显，悬停说明原因；探针固件升级入口仍可单独打开串口选择。
+
+如果上次选择的地址本次没有发现在线，但这次扫描恰好发现 **1 个**在线探针（例如同一探针重新上电后 IP 变化），插件会把当前选择自动切换到该已确认在线的探针。发现多个在线探针时不会擅自切换，请在在线列表中点击选择。
 
 “在线 XR 探针”只列出**本次会话最近一次扫描实际返回**的条目：Wi‑Fi 来自 mDNS 应答，USB 来自当前 PnP 设备枚举。只有这里的探针可以选为当前探针、访问 Wi‑Fi、准备官方集成或烧录。
 
@@ -177,8 +183,11 @@ npm run check
 ## 架构
 
 ```text
-src/extension.js          VS Code 命令、树视图、操作确认、设置备份
-src/probeTree.js          活动栏 TreeView
+src/extension.js          VS Code 命令、操作确认、设置备份
+src/probeWebview.js       CSP-hardened WebviewView provider、消息白名单
+src/core/viewModel.js     卡片界面的纯数据视图模型（在线/历史语义）
+media/probeView.css       卡片、元数据方格、双列操作按钮与主题样式
+media/probeView.js        侧栏 Webview 的无依赖渲染与交互
 src/core/endpoint.js      探针端点解析 / emberprobe.xrdap.spec 格式化
 src/core/protocol.js      DAP-over-TCP 帧编解码 + XR 厂商 0x86 命令
 src/core/mdns.js          无第三方依赖的 mDNS 查询/解析
@@ -210,6 +219,7 @@ XR ProbeBridge 不写入 EmberProbe 的私有 `workspaceState` 或状态数据�
 - [X]  官方侧栏通过托管的 OpenOCD 副本启动采样，显示 **`XR-DAP | 106.7kb/s | 5925.4Hz`**（两变量，随后正常停止）；托管 `openocd.exe` 也实测直连 TCP 并识别 Cortex‑M4、DPIDR `0x2ba01477`。
 - [X]  实机发现并修复通知阻塞命令锁的问题；重建、覆盖安装并重载后，成功通知仍显示时也能立即运行诊断。
 - [X]  **0.1.1 离线状态复验**：撤掉探针后重载 Keil_text，界面显示“尚未确认探针在线 / 在线 XR 探针 (0)”，历史地址单独折叠且标注“不计为已连接”；无探针状态下扫描后显示“未发现在线 XR 探针”，诊断确认在线 0 个，Wi‑Fi 查询被明确拒绝而不是访问旧地址。
+- [X]  **0.2.0 卡片式侧栏实机验收**：WebviewView 在 Keil_text 正常渲染；重载后显示琥珀色“尚未确认探针在线”卡；点击卡片上的“扫描 XR 探针”经 Webview 消息桥调用扩展命令并回推状态，探针在线时切换为绿色“当前在线探针”，元数据方格、在线探针卡、可用的 Wi‑Fi/维护按钮与折叠历史均正确显示。
 - [ ]  尚未执行会改变设备/网络的操作：Wi‑Fi 保存与清除、自己的目标烧录最终确认、探针 ESP 固件实际烧录。已确认目标烧录文件选择器和探针串口选择器能打开，均在确认前取消。
 - [ ]  独立调试适配器（计划中）；USB 自动集成/独立烧录（尚未实现为托管路径）。
 - 更细的实机验收记录见 `VALIDATION.md`。

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0 — 2026-12-27
+
+### Changed
+
+- Replace the plain native TreeView sidebar with a CSP-hardened WebviewView.
+  The new card layout follows EmberProbe's visual language: rounded bordered
+  panels, a coloured probe-status card, small metadata squares, full-width
+  primary actions, two-column action tiles, a compact history foldout and
+  status pills. It uses VS Code theme variables, with light-theme overrides.
+- The card UI has a pure testable view model. Connectivity stays unambiguous:
+  green only for a probe confirmed by the latest scan in this session, amber
+  history with “不计为已连接”, disabled hardware actions while no online
+  Wi‑Fi/TCP probe is available.
+- When the remembered selection is offline but a scan finds exactly one live
+  probe (for example the same hardware obtained a new IP), automatically make
+  that verified probe current instead of keeping a stale selection.
+
 ## 0.1.1 — 2026-12-27
 
 ### Fixed

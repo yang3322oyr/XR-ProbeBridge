@@ -16,9 +16,10 @@ function walk(dir, output = []) {
   return output;
 }
 
-const jsFiles = ["src", "test", "scripts"]
-  .flatMap((dir) => walk(path.join(root, dir)))
-  .filter((file) => /\.(?:c?js)$/.test(file));
+const jsFiles = [
+  ...["src", "test", "scripts"].flatMap((dir) => walk(path.join(root, dir))).filter((file) => /\.(?:c?js)$/.test(file)),
+  path.join(root, "media", "probeView.js")
+];
 for (const file of jsFiles) {
   const source = fs.readFileSync(file, "utf8");
   new vm.Script(source, { filename: path.relative(root, file) });
@@ -45,6 +46,10 @@ assert.ok(vector.includes('viewBox="0 0 834 834"'), "vector icon canvas is missi
 assert.ok(vector.includes('fill="#101B36"'), "vector icon must contain the approved navy background");
 assert.ok(vector.includes("<linearGradient"), "vector icon gradient is missing");
 assert.ok(fs.existsSync(path.join(root, "media", "activity.svg")), "activity bar icon is missing");
+const mainView = pkg.contributes.views.xrProbeBridge.find((view) => view.id === "xrProbeBridge.main");
+assert.equal(mainView.type, "webview", "the sidebar must use the card-style WebviewView");
+assert.ok(fs.existsSync(path.join(root, "media", "probeView.css")), "webview stylesheet is missing");
+assert.ok(fs.existsSync(path.join(root, "media", "probeView.js")), "webview renderer is missing");
 
 const commands = pkg.contributes.commands.map((command) => command.command);
 assert.equal(new Set(commands).size, commands.length, "command ids must be unique");
