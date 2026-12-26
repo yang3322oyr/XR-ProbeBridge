@@ -379,6 +379,16 @@ test("extension: activation registers commands and tree without touching any har
     const roots = bridge.provider.getChildren();
     assert.ok(roots.some((item) => item.id === "group:official"));
     assert.ok(outputLines.some((line) => line.includes("已激活")));
+    // VS Code keeps non-modal notifications pending until the user acts on or
+    // dismisses them. A command must release its busy lock without waiting.
+    fakeVscode.window.showWarningMessage = () => new Promise(() => {});
+    const probeSelectionReturned = await Promise.race([
+      bridge.selectProbe().then(() => true),
+      new Promise((resolve) => setTimeout(() => resolve(false), 200))
+    ]);
+    assert.equal(probeSelectionReturned, true, "selectProbe must not await a non-modal notification");
+    const extensionSource = fs.readFileSync(path.join(__dirname, "..", "src", "extension.js"), "utf8");
+    assert.ok(!/await\s+vscode\.window\.showInformationMessage/.test(extensionSource), "non-modal info notifications must not block the command busy lock");
     for (const disposable of context.subscriptions) disposable?.dispose?.();
   } finally {
     Module._load = originalLoad;

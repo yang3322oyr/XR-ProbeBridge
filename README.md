@@ -64,7 +64,7 @@ code --install-extension .\xr-probe-bridge-0.1.0.vsix
    - 写入 `scripts/interface/xr-openocd.cfg`，直接连接所选探针端点；
    - 在托管副本的 `scripts/target/stm32g4x.cfg` 中补上 `-ap-num 0`；
    - 保存 `backend`、`openocdPath`、`xrdap.spec` 原来在工作区中的值，然后写入新的公开设置。
-7. **在官方 EmberProbe 侧栏中需要手动操作一次：** 选择硬件后端 OpenOCD、调试器 **`xr-openocd.cfg`**，以及 MCU 目标 `stm32g4x.cfg`。VS Code 不向其它扩展开放官方扩展的私有 `workspaceState`，因此 XR ProbeBridge 不会假装能替你操作这个下拉框。“已连接调试器”保持为空，或显示“接口脚本自行选择设备，不能在此选择”，对于 TCP 探针来说都是正常的。
+7. **在官方 EmberProbe 侧栏中需要手动操作一次：** 选择硬件后端 OpenOCD、调试器 **`xr-openocd.cfg`**，以及 MCU 目标 `stm32g4x.cfg`。VS Code 不向其它扩展开放官方扩展的私有 `workspaceState`，因此 XR ProbeBridge 不会假装能替你操作这个下拉框。“已连接调试器”保持为空，或显示“接口脚本自行选择设备，不能在此选择”，对于 TCP 探针来说都是正常的。**如果官方侧栏此前已经打开，或点“开始采样”后仍没有启动，请点通知中的“重新加载窗口”（或执行 Developer: Reload Window）后再试。** 实测中，已打开的官方窗口需要重载才能稳定读取新的 `openocdPath`；重载后官方由 XR ProbeBridge 托管的 OpenOCD 成功启动原生 XR-DAP 采样。
 8. 之后照常用官方 EmberProbe 的 **下载程序 / 烧录** 或 **复位调试**。要查看实时变量时开始采样，然后看 **波形窗口左上角**：必须显示 `XR-DAP | …Hz`。如果显示 `OpenOCD | …Hz`，说明原生 XR-DAP 没有接管；此时运行 **显示连接诊断**，并对照下面的排障清单。
 9. 如果只想撤销写入 EmberProbe 的设置，运行 **撤销官方集成设置**。助手自己的 OpenOCD 副本会保留。
 
@@ -90,26 +90,28 @@ code --install-extension .\xr-probe-bridge-0.1.0.vsix
 
 ## 命令
 
-| 命令 | 用途 |
-| --- | --- |
+
+| 命令                           | 用途                                                          |
+| ------------------------------ | ------------------------------------------------------------- |
 | `XR ProbeBridge: 扫描 XR 探针` | mDNS + USB PnP 扫描，同时保留手动添加的端点和设置中已有的地址 |
-| `手动添加探针地址` | 手动添加 `host[:port]` |
-| `选择当前探针` | 从已知探针中选择 |
-| `选择 OpenOCD MCU 目标` | 从托管的 OpenOCD 中选择 `target/*.cfg` |
-| `准备官方 EmberProbe 集成` | 复制托管运行时、修正 STM32G4 AP、写入 EmberProbe 公开设置 |
-| `撤销官方集成设置` | 恢复上述三个设置在工作区中原有的值 |
-| `查询 XR 探针 Wi‑Fi 状态` | 厂商命令 `0x86/0`：状态、SSID、IP、RSSI |
-| `配置 XR 探针 Wi‑Fi` | 厂商命令 `0x86/1`：保存 SSID/密码，探针重启网络 |
-| `清除 XR 探针已保存的 Wi‑Fi` | 厂商命令 `0x86/2/0xA5`：清除凭据 |
-| `XR 烧录目标固件` | 使用自己的 OpenOCD 执行 `program + verify + reset exit` |
-| `升级 XR 探针 ESP 固件` | 烧录探针本体，使用 esptool，实验性功能 |
-| `显示 XR ProbeBridge 诊断` | 在输出面板显示诊断报告与检查清单 |
+| `手动添加探针地址`             | 手动添加`host[:port]`                                         |
+| `选择当前探针`                 | 从已知探针中选择                                              |
+| `选择 OpenOCD MCU 目标`        | 从托管的 OpenOCD 中选择`target/*.cfg`                         |
+| `准备官方 EmberProbe 集成`     | 复制托管运行时、修正 STM32G4 AP、写入 EmberProbe 公开设置     |
+| `撤销官方集成设置`             | 恢复上述三个设置在工作区中原有的值                            |
+| `查询 XR 探针 Wi‑Fi 状态`     | 厂商命令`0x86/0`：状态、SSID、IP、RSSI                        |
+| `配置 XR 探针 Wi‑Fi`          | 厂商命令`0x86/1`：保存 SSID/密码，探针重启网络                |
+| `清除 XR 探针已保存的 Wi‑Fi`  | 厂商命令`0x86/2/0xA5`：清除凭据                               |
+| `XR 烧录目标固件`              | 使用自己的 OpenOCD 执行`program + verify + reset exit`        |
+| `升级 XR 探针 ESP 固件`        | 烧录探针本体，使用 esptool，实验性功能                        |
+| `显示 XR ProbeBridge 诊断`     | 在输出面板显示诊断报告与检查清单                              |
 
 ## 设置
 
-| 设置项 | 默认值 | 说明 |
-| --- | --- | --- |
-| `xrProbeBridge.pythonPath` | `python` | 探针固件升级流程中运行 `python -m esptool` 所使用的 Python 可执行文件。 |
+
+| 设置项                     | 默认值   | 说明                                                                   |
+| -------------------------- | -------- | ---------------------------------------------------------------------- |
+| `xrProbeBridge.pythonPath` | `python` | 探针固件升级流程中运行`python -m esptool` 所使用的 Python 可执行文件。 |
 
 官方的 `emberprobe.backend`、`emberprobe.openocdPath` 和 `emberprobe.xrdap.spec` 这三个工作区设置只会在用户确认后由 **准备官方 EmberProbe 集成** 写入，并可由 **撤销官方集成设置** 恢复。
 
@@ -193,7 +195,12 @@ XR ProbeBridge 不写入 EmberProbe 的私有 `workspaceState` 或状态数据�
 
 ## 验收状态
 
-- [x] 解析、帧编解码、模拟 Wi‑Fi 交换、mDNS 解析、AP 修正幂等性、托管运行时复制、烧录参数和激活流程的单元测试。
-- [x] 参考环境中的前置人工实验：使用官方 0.9.6 直连 OpenOCD TCP 烧录/校验目标成功；补上 AP 修正后，官方采样从 OpenOCD 回退（约 14–77 Hz）变为 XR-DAP（约 4.8–6.1 kHz）。
-- [ ] 本打包扩展的完整 VS Code 界面点击验收和硬件验收：Wi‑Fi 查询/保存/清除、自己的烧录命令、探针固件流程、在全新工作区中恢复设置。
-- [ ] 独立调试适配器（计划中）；USB 硬件路径（计划验证）。
+- [X]  解析、帧编解码、模拟 Wi‑Fi 交换、mDNS 解析、AP 修正幂等性、托管运行时复制、烧录参数和激活流程的单元测试。
+- [X]  参考环境中的前置人工实验：使用官方 0.9.6 直连 OpenOCD TCP 烧录/校验目标成功；补上 AP 修正后，官方采样从 OpenOCD 回退（约 14–77 Hz）变为 XR-DAP（约 4.8–6.1 kHz）。
+- [X]  **Keil_text 实机安装与界面验收（2026-12-27）**：`local-dev.xr-probe-bridge@0.1.0` 已安装，活动栏与全部 12 个命令可见；mDNS + USB PnP 同时发现 Wi‑Fi 与 USB 两个连接；USB/Wi‑Fi 条目可切换为当前探针。
+- [X]  Wi‑Fi 查询与厂商命令 `0x86` 实机通过；配置向导能读取并预填当前 SSID，随后取消，没有改网。目标选择、保存恢复点、准备官方集成、撤销设置并再次应用、诊断输出均已实机走通。
+- [X]  官方侧栏通过托管的 OpenOCD 副本启动采样，显示 **`XR-DAP | 106.7kb/s | 5925.4Hz`**（两变量，随后正常停止）；托管 `openocd.exe` 也实测直连 TCP 并识别 Cortex‑M4、DPIDR `0x2ba01477`。
+- [X]  实机发现并修复通知阻塞命令锁的问题；重建、覆盖安装并重载后，成功通知仍显示时也能立即运行诊断。
+- [ ]  尚未执行会改变设备/网络的操作：Wi‑Fi 保存与清除、自己的目标烧录最终确认、探针 ESP 固件实际烧录。已确认目标烧录文件选择器和探针串口选择器能打开，均在确认前取消。
+- [ ]  独立调试适配器（计划中）；USB 自动集成/独立烧录（尚未实现为托管路径）。
+- 更细的实机验收记录见 `VALIDATION.md`。

@@ -41,3 +41,14 @@ not a Marketplace release.
   hardware validation.
 - Hardware validation status for this codebase is recorded in its project
   README; unit-test coverage is not a substitute for real-board acceptance.
+
+### Fixed
+
+- Release the command busy lock immediately after showing a non-modal
+  notification. Previously the success notification after preparing the
+  official integration was awaited, so later commands could be rejected with
+  “正在执行上一项操作” until that notification was dismissed.
+- The official-integration success notification now also offers
+  “重新加载窗口”. Hardware validation showed that an already-open official
+  EmberProbe sidebar may keep using its old OpenOCD until the window is
+  reloaded; after reload the managed copy drove native XR-DAP sampling.

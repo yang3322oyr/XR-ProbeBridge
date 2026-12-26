@@ -322,8 +322,11 @@ class XrProbeBridgeExtension {
     }
     const probes = this._knownProbes();
     if (!probes.length) {
-      const choice = await vscode.window.showWarningMessage("尚无已知 XR 探针。先扫描吗？", "扫描 XR 探针");
-      if (choice) await this.scanProbes();
+      // Non-modal notifications stay pending until clicked or dismissed. Never
+      // await one inside a command, otherwise the busy lock can be held forever.
+      void vscode.window.showWarningMessage("尚无已知 XR 探针。先扫描吗？", "扫描 XR 探针").then((choice) => {
+        if (choice) void vscode.commands.executeCommand("xrProbeBridge.scanProbes");
+      });
       return;
     }
     let chosen;
@@ -449,17 +452,22 @@ class XrProbeBridgeExtension {
     this.log(`官方集成设置已写入：backend=openocd, openocdPath=${runtime.executable}, xrdap.spec=${toXrdapSpec(probe)}`);
     this.log(`接口配置：${assets.interfacePath}；AP 修正：${JSON.stringify(assets.apPatch)}`);
     this.output.show(true);
-    const choice = await vscode.window.showInformationMessage(
-      `XR ProbeBridge 已准备官方集成。请在官方 EmberProbe 侧栏手动选择调试器 xr-openocd.cfg；若采样，请确认左上角显示 XR-DAP，而不是 OpenOCD。`,
-      "打开 EmberProbe"
-    );
-    if (choice) {
+    void vscode.window.showInformationMessage(
+      `XR ProbeBridge 已准备官方集成。请在官方 EmberProbe 侧栏手动选择调试器 xr-openocd.cfg；若采样，请确认左上角显示 XR-DAP，而不是 OpenOCD。若官方仍使用旧 OpenOCD 或无法开始采样，请重新加载窗口。`,
+      "打开 EmberProbe",
+      "重新加载窗口"
+    ).then(async (choice) => {
+      if (!choice) return;
       try {
-        await vscode.commands.executeCommand("workbench.view.extension.mcu-vscode-container");
+        if (choice === "重新加载窗口") {
+          await vscode.commands.executeCommand("workbench.action.reloadWindow");
+        } else {
+          await vscode.commands.executeCommand("workbench.view.extension.mcu-vscode-container");
+        }
       } catch {
         /* The official container id can change; the information message still gives the steps. */
       }
-    }
+    });
     this.provider.refresh();
   }
 
