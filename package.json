@@ -2,7 +2,7 @@
   "name": "xr-probe-bridge",
   "displayName": "XR ProbeBridge",
   "description": "An independent VS Code companion for XR-DAP probes, providing device discovery, Wi-Fi configuration, firmware management, OpenOCD integration and debugging diagnostics.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "local-dev",
   "license": "MIT",
   "repository": {

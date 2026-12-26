@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.1 — 2026-12-27
+
+### Fixed
+
+- Do not present historical probe addresses as connected probes. Only entries
+  returned by mDNS/USB in the latest scan of the current session count as
+  online; saved/manual/settings-derived endpoints move to a collapsed
+  “历史/未验证地址（本次未发现）” group and cannot be selected or used for
+  hardware commands while offline. Online state is session-only; `lastSeen`
+  is informational. A scan with nothing connected now reports 0 online even
+  if old addresses remain in history. Manual additions no longer auto-select
+  an unverified endpoint; diagnostics prints online versus historical counts.
+
 ## 0.1.0 — 2026-12-27
 
 First development preview. This is an initial, partly unpackaged foundation and

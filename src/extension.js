@@ -7,7 +7,7 @@ const vscode = require("vscode");
 
 const { parseTcpEndpoint, toXrdapSpec } = require("./core/endpoint");
 const { XrProbeTcpClient } = require("./core/protocol");
-const { scanProbes, listSerialPorts, sanitizeProbe, dedupeProbes } = require("./core/discovery");
+const { scanProbes, listSerialPorts, sanitizeProbe, dedupeProbes, mergeScanResults } = require("./core/discovery");
 const {
   INTERFACE_NAME,
   STM32G4_TARGET,
@@ -55,6 +55,10 @@ class XrProbeBridgeExtension {
     this.context = context;
     this.output = output;
     this.busy = false;
+    // Connectivity is deliberately session-only. Persisted addresses are
+    // history/candidates, never evidence that a probe is online right now.
+    this._liveProbeKeys = new Set();
+    this._lastScanAt = null;
     this.provider = new ProbeTreeProvider(() => this.uiState(), (line) => this.log(line));
   }
 
@@ -125,9 +129,18 @@ class XrProbeBridgeExtension {
   _knownProbes() {
     const raw = this.context.workspaceState.get(STATE.probes, []);
     const stored = Array.isArray(raw) ? raw.map(sanitizeProbe).filter(Boolean) : [];
-    // Seed discovery from an endpoint that is already present in the workspace
-    // settings. This is useful while the probe is busy sampling and cannot answer mDNS.
+    // Seed the saved-address list from endpoints already present in workspace
+    // settings. These are candidates only and are never counted as discovered
+    // or online until an mDNS/USB scan actually returns them.
     return dedupeProbes([...stored, ...this._settingProbes()]);
+  }
+
+  _probeKey(probe) {
+    return String(probe?.endpoint || "").toLowerCase();
+  }
+
+  _isProbeLive(probe) {
+    return Boolean(probe && this._liveProbeKeys.has(this._probeKey(probe)));
   }
 
   _settingProbes() {
@@ -168,7 +181,7 @@ class XrProbeBridgeExtension {
     return path.join(this.context.globalStorageUri.fsPath, "openocd");
   }
 
-  _integrationState(selected) {
+  _integrationState(selected, selectedIsOnline = this._isProbeLive(selected)) {
     if (!selected) return { level: "info", summary: "未准备：先选择探针" };
     const config = vscode.workspace.getConfiguration(OFFICIAL_SECTION);
     const backend = String(config.get("backend", "openocd") || "openocd");
@@ -176,7 +189,11 @@ class XrProbeBridgeExtension {
     const spec = String(config.get("xrdap.spec", "") || "").trim();
     const target = String(this.context.workspaceState.get(STATE.target, "") || "").trim();
     const runtime = inspectManagedRuntime(this._managedRoot());
-    if (selected.kind === "usb") return { level: "info", summary: "USB：基础发现可用；自动准备待验证" };
+    if (selected.kind === "usb") {
+      return selectedIsOnline
+        ? { level: "info", summary: "USB：当前在线；自动准备待验证" }
+        : { level: "warning", summary: "USB 历史条目：本次未发现在线" };
+    }
     let expectedSpec = "";
     try {
       expectedSpec = toXrdapSpec(selected);
@@ -196,21 +213,31 @@ class XrProbeBridgeExtension {
     if (!supportsKnownApPatch(target)) {
       return { level: "warning", summary: "设置已写入；目标 AP 未自动修正" };
     }
+    if (!selectedIsOnline) {
+      return { level: "warning", summary: "设置已准备，但所选探针当前未确认在线" };
+    }
     return { level: "ok", summary: "已准备：官方侧栏请选 xr-openocd.cfg" };
   }
 
   uiState() {
     const selected = this._selectedProbe();
+    const selectedView = selected ? { ...selected, online: this._isProbeLive(selected) } : null;
+    const probes = this._knownProbes().map((probe) => ({ ...probe, online: this._isProbeLive(probe) }));
     return {
-      selected,
-      probes: this._knownProbes(),
-      integration: this._integrationState(selected)
+      selected: selectedView,
+      probes,
+      hasScanned: this._lastScanAt !== null,
+      lastScanAt: this._lastScanAt,
+      integration: this._integrationState(selectedView, selectedView?.online === true)
     };
   }
 
   _requireSelection() {
     const selected = this._selectedProbe();
     if (!selected) throw new Error("尚未选择 XR 探针。请先扫描并选择，或手动添加地址。");
+    if (!this._isProbeLive(selected)) {
+      throw new Error("当前没有已确认在线的 XR 探针。请连接探针并点击「扫描 XR 探针」，然后选择在线列表中的探针。");
+    }
     return selected;
   }
 
@@ -245,34 +272,45 @@ class XrProbeBridgeExtension {
 
   async scanProbes() {
     const remembered = this._knownProbes();
-    const found = await vscode.window.withProgress(
+    const discovered = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Window, title: "XR ProbeBridge：扫描 mDNS 与 USB…" },
-      () => scanProbes({ timeoutMs: 2500, manual: remembered })
+      () => scanProbes({ timeoutMs: 2500 })
     );
-    const probes = dedupeProbes(found.map(sanitizeProbe).filter(Boolean));
+    const live = discovered.map(sanitizeProbe).filter(Boolean);
+    const scannedAt = new Date().toISOString();
+    const probes = mergeScanResults(remembered, live, scannedAt).map(sanitizeProbe).filter(Boolean);
     await this.context.workspaceState.update(STATE.probes, probes);
+    this._liveProbeKeys = new Set(live.map((probe) => this._probeKey(probe)));
+    this._lastScanAt = scannedAt;
     const selected = this._selectedProbe();
     let updatedSelected = selected;
     if (selected) {
-      const fresh = probes.find((probe) => String(probe.endpoint).toLowerCase() === String(selected.endpoint).toLowerCase());
-      if (fresh) updatedSelected = { ...selected, ...fresh, manual: selected.manual };
-      else if (!probes.some((probe) => probe.endpoint === selected.endpoint)) {
-        probes.push(selected);
-        await this.context.workspaceState.update(STATE.probes, dedupeProbes(probes));
-      }
-    } else if (probes.length === 1) {
-      updatedSelected = probes[0];
+      const fresh = probes.find((probe) => this._probeKey(probe) === this._probeKey(selected) && this._isProbeLive(probe));
+      if (fresh) updatedSelected = fresh;
+    } else if (live.length === 1) {
+      updatedSelected = probes.find((probe) => this._isProbeLive(probe)) || live[0];
     }
     if (updatedSelected) await this.context.workspaceState.update(STATE.selected, updatedSelected);
-    const wifiCount = probes.filter((probe) => probe.kind !== "usb").length;
-    const usbCount = probes.filter((probe) => probe.kind === "usb").length;
-    this.log(`扫描完成：Wi‑Fi/TCP ${wifiCount} 个，USB ${usbCount} 个。`);
-    for (const probe of probes) this.log(`  - ${probe.kind} ${probe.endpoint} ${probe.serial || ""}`.trimEnd());
+    const wifiCount = live.filter((probe) => probe.kind !== "usb").length;
+    const usbCount = live.filter((probe) => probe.kind === "usb").length;
+    const offlineCount = probes.filter((probe) => !this._isProbeLive(probe)).length;
+    this.log(`扫描完成：在线 Wi‑Fi/TCP ${wifiCount} 个，在线 USB ${usbCount} 个；历史/未验证地址 ${offlineCount} 个（不计为已连接）。`);
+    for (const probe of probes) {
+      const stateLabel = this._isProbeLive(probe) ? "在线" : "本次未发现";
+      this.log(`  - [${stateLabel}] ${probe.kind} ${probe.endpoint} ${probe.serial || ""}`.trimEnd());
+    }
     this.provider.refresh();
-    if (probes.length) {
-      void vscode.window.showInformationMessage(`XR ProbeBridge：发现 ${probes.length} 个探针（Wi‑Fi ${wifiCount}，USB ${usbCount}）。`);
-    } else if (!remembered.length) {
-      void vscode.window.showWarningMessage("XR ProbeBridge：没有发现 XR 探针。可检查网络/供电，或使用「手动添加探针地址」。");
+    if (live.length) {
+      void vscode.window.showInformationMessage(
+        `XR ProbeBridge：发现在线探针 ${live.length} 个（Wi‑Fi ${wifiCount}，USB ${usbCount}）。` +
+          (offlineCount ? `另有 ${offlineCount} 个历史/未验证地址本次未发现。` : "")
+      );
+    } else if (probes.length) {
+      void vscode.window.showWarningMessage(
+        `XR ProbeBridge：未发现在线 XR 探针。保留了 ${offlineCount} 个历史/手动地址，它们不代表已连接；请检查供电、网络或 USB 后重新扫描。`
+      );
+    } else {
+      void vscode.window.showWarningMessage("XR ProbeBridge：未发现在线 XR 探针。可检查网络/供电，或使用「手动添加探针地址」。");
     }
   }
 
@@ -304,27 +342,33 @@ class XrProbeBridgeExtension {
     });
     const probes = dedupeProbes([...this._knownProbes(), manual]);
     await this.context.workspaceState.update(STATE.probes, probes);
-    const chosen = probes.find((probe) => probe.endpoint.toLowerCase() === manual.endpoint.toLowerCase()) || manual;
-    if (!this._selectedProbe()) await this.context.workspaceState.update(STATE.selected, chosen);
-    this.log(`已手动添加探针：${manual.endpoint}`);
+    this.log(`已保存手动探针地址（未验证在线）：${manual.endpoint}`);
     this.provider.refresh();
-    void vscode.window.showInformationMessage(`XR ProbeBridge：已添加 ${manual.endpoint}。`);
+    void vscode.window.showInformationMessage(
+      `XR ProbeBridge：已保存地址 ${manual.endpoint}。它尚未验证在线；连接探针并扫描确认后再选择。`
+    );
   }
 
   async selectProbe(arg) {
     if (arg && typeof arg === "object" && arg.endpoint) {
       const chosen = sanitizeProbe(arg);
       if (!chosen) return;
+      if (!this._isProbeLive(chosen)) {
+        void vscode.window.showWarningMessage(
+          `XR ProbeBridge：${chosen.endpoint} 是历史/未验证地址，本次扫描未发现在线，不能设为当前探针。请连接后重新扫描。`
+        );
+        return;
+      }
       await this.context.workspaceState.update(STATE.selected, chosen);
       this.log(`已选择探针：${chosen.endpoint}。`);
       this.provider.refresh();
       return;
     }
-    const probes = this._knownProbes();
+    const probes = this._knownProbes().filter((probe) => this._isProbeLive(probe));
     if (!probes.length) {
       // Non-modal notifications stay pending until clicked or dismissed. Never
       // await one inside a command, otherwise the busy lock can be held forever.
-      void vscode.window.showWarningMessage("尚无已知 XR 探针。先扫描吗？", "扫描 XR 探针").then((choice) => {
+      void vscode.window.showWarningMessage("当前没有在线的 XR 探针。请连接探针后扫描。", "扫描 XR 探针").then((choice) => {
         if (choice) void vscode.commands.executeCommand("xrProbeBridge.scanProbes");
       });
       return;
@@ -335,11 +379,11 @@ class XrProbeBridgeExtension {
       const picked = await vscode.window.showQuickPick(
         probes.map((probe) => ({
           label: probe.serial || probe.name || probe.endpoint,
-          description: `${probe.endpoint}${probe.chip ? ` · ${probe.chip}` : ""}${probe.fw ? ` · fw ${probe.fw}` : ""}`,
+          description: `在线 · ${probe.endpoint}${probe.chip ? ` · ${probe.chip}` : ""}${probe.fw ? ` · fw ${probe.fw}` : ""}`,
           detail: probe.kind === "usb" ? "USB CMSIS‑DAP" : "Wi‑Fi/TCP XR-DAP",
           probe
         })),
-        { placeHolder: "选择当前 XR 探针", matchOnDescription: true }
+        { placeHolder: "选择当前在线的 XR 探针", matchOnDescription: true }
       );
       if (!picked) return;
       chosen = sanitizeProbe(picked.probe);
@@ -393,9 +437,11 @@ class XrProbeBridgeExtension {
 
   async prepareOfficial() {
     this._assertTrusted();
-    if (!this._selectedProbe()) {
+    const current = this._selectedProbe();
+    if (!current || !this._isProbeLive(current)) {
       await this.selectProbe();
-      if (!this._selectedProbe()) return;
+      const chosen = this._selectedProbe();
+      if (!chosen || !this._isProbeLive(chosen)) return;
     }
     const probe = this._requireSelection();
     if (probe.kind === "usb") {
@@ -772,6 +818,9 @@ class XrProbeBridgeExtension {
 
   showDiagnostics() {
     const selected = this._selectedProbe();
+    const selectedOnline = this._isProbeLive(selected);
+    const savedProbes = this._knownProbes();
+    const onlineCount = savedProbes.filter((probe) => this._isProbeLive(probe)).length;
     const config = vscode.workspace.getConfiguration(OFFICIAL_SECTION);
     const runtime = inspectManagedRuntime(this._managedRoot());
     const target = String(this.context.workspaceState.get(STATE.target, "") || "");
@@ -784,14 +833,15 @@ class XrProbeBridgeExtension {
       `工作区: ${vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath).join(", ") || "（无）"}`,
       `工作区受信任: ${vscode.workspace.isTrusted}`,
       `官方 EmberProbe 已安装: ${Boolean(vscode.extensions.getExtension(OFFICIAL_EXTENSION_ID))}`,
-      `当前探针: ${selected ? `${selected.kind} ${selected.endpoint} ${selected.serial || ""}` : "（未选择）"}`,
-      `已保存探针数: ${this._knownProbes().length}`,
+      `当前选择: ${selected ? `${selected.kind} ${selected.endpoint} ${selected.serial || ""}（${selectedOnline ? "在线" : "未验证/本次扫描未发现"}）` : "（未选择）"}`,
+      `扫描状态: ${this._lastScanAt ? `最近一次扫描 ${new Date(this._lastScanAt).toLocaleString()}；在线 ${onlineCount} 个` : "本次会话尚未扫描；历史地址不计为在线"}`,
+      `已保存/历史地址数: ${savedProbes.length}`,
       `MCU 目标: ${target || "（未选择）"}`,
       `官方设置: backend=${set("backend")}，openocdPath=${set("openocdPath")}，xrdap.spec=${set("xrdap.spec")}`,
       `助手 OpenOCD 副本: ${runtime.installed ? runtime.root : "（尚未安装）"}`,
       runtime.installed ? `助手 OpenOCD 目标 AP 修正: ${runtime.g4Patched ? "stm32g4x.cfg 已包含 -ap-num 0" : "未检测到 STM32G4 AP 修正"}` : "",
       runtime.installed ? `直连接口文件: ${INTERFACE_NAME} 是否存在: ${fs.existsSync(runtime.interfaceFile)}` : "",
-      `官方集成状态: ${this._integrationState(selected).summary}`,
+      `官方集成状态: ${this._integrationState(selected, selectedOnline).summary}`,
       "",
       "判读提示:",
       "  1. 硬件后端按钮显示 OpenOCD 是正常的（XR-DAP 是自动叠加层）；实际是否生效看波形窗口左上角。",

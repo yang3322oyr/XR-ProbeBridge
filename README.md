@@ -6,7 +6,7 @@
 
 <p align="center"><img src="media/icon.png" width="220" alt="XR ProbeBridge 图标"></p>
 
-> **开发预览版 0.1.0。** 本项目是独立的第三方项目，不是 EmberProbe 或 XRDAP-ESP 的官方发布。XR ProbeBridge 不修改已安装的官方 EmberProbe 文件，也不复用它的扩展 ID。自动 Wi‑Fi/TCP 集成链路已有实测依据，但打包后的扩展仍需完成文末列出的验收检查。
+> **开发预览版 0.1.1。** 本项目是独立的第三方项目，不是 EmberProbe 或 XRDAP-ESP 的官方发布。XR ProbeBridge 不修改已安装的官方 EmberProbe 文件，也不复用它的扩展 ID。自动 Wi‑Fi/TCP 集成链路已有实测依据，但打包后的扩展仍需完成文末列出的验收检查。
 
 [GitHub 仓库](https://github.com/yang3322oyr/XR-ProbeBridge) · [问题反馈](https://github.com/yang3322oyr/XR-ProbeBridge/issues)
 
@@ -23,8 +23,8 @@ npm install
 打开目录后按 F5 可在扩展开发主机中运行。需要本地 VSIX 时：
 
 ```powershell
-npx @vscode/vsce package --no-dependencies --out xr-probe-bridge-0.1.0.vsix
-code --install-extension .\xr-probe-bridge-0.1.0.vsix
+npx @vscode/vsce package --no-dependencies --out xr-probe-bridge-0.1.1.vsix
+code --install-extension .\xr-probe-bridge-0.1.1.vsix
 ```
 
 正式发布前，请把 `package.json` 中的占位发布者 `local-dev` 替换成你自己的 Marketplace 发布者 ID。
@@ -77,7 +77,7 @@ code --install-extension .\xr-probe-bridge-0.1.0.vsix
   ```
 
   扩展不会经过 shell 执行，取消操作时只结束它自己启动的子进程。
-- 完全独立的 **XR 调试适配器** 计划在后续版本实现。0.1.0 中请继续使用官方 EmberProbe 的调试器；上面配置好的官方按钮和直连 OpenOCD 接口就是当前受支持的使用路径。
+- 完全独立的 **XR 调试适配器** 计划在后续版本实现。当前 0.1.x 中请继续使用官方 EmberProbe 的调试器；上面配置好的官方按钮和直连 OpenOCD 接口就是当前受支持的使用路径。
 
 ### Wi‑Fi 与探针固件维护
 
@@ -87,6 +87,14 @@ code --install-extension .\xr-probe-bridge-0.1.0.vsix
 - **升级 XR 探针 ESP 固件…**：烧录的是 **探针自身的 ESP 芯片**，不是目标 MCU。它调用用户 Python 环境中的 `python -m esptool --chip … --port … --baud … write_flash 0x0 <probe-firmware.bin>`。该流程在完成真实硬件验证前保持“实验性”标记。
 
 所有访问探针的命令都要求探针空闲。请先停止采样、调试、Keil/CLion/Ozone 或其它窗口的占用。XR 探针同一时间只接受一个客户端。
+
+### “在线探针”和历史地址
+
+“在线 XR 探针”只列出**本次会话最近一次扫描实际返回**的条目：Wi‑Fi 来自 mDNS 应答，USB 来自当前 PnP 设备枚举。只有这里的探针可以选为当前探针、访问 Wi‑Fi、准备官方集成或烧录。
+
+上次发现过的地址、手动输入的地址以及 EmberProbe 设置里的端点会保存在 **“历史/未验证地址”**（默认折叠，标记“不计为已连接”）。它们方便下次识别或排查，但不会计入在线数量；探针断开、断电或 IP 改变后，可能继续留在这个历史分组，并显示“本次未发现”。历史项不能点击设为当前，也不允许执行硬件操作。
+
+每次重启扩展后，必须先重新扫描；上次的在线状态不会带到新会话。点击“扫描 XR 探针”后如果没有探针应答，侧栏会明确显示“未发现在线 XR 探针 / 在线 XR 探针 (0)”，不会再把历史记录当成已连接。
 
 ## 命令
 
@@ -201,6 +209,7 @@ XR ProbeBridge 不写入 EmberProbe 的私有 `workspaceState` 或状态数据�
 - [X]  Wi‑Fi 查询与厂商命令 `0x86` 实机通过；配置向导能读取并预填当前 SSID，随后取消，没有改网。目标选择、保存恢复点、准备官方集成、撤销设置并再次应用、诊断输出均已实机走通。
 - [X]  官方侧栏通过托管的 OpenOCD 副本启动采样，显示 **`XR-DAP | 106.7kb/s | 5925.4Hz`**（两变量，随后正常停止）；托管 `openocd.exe` 也实测直连 TCP 并识别 Cortex‑M4、DPIDR `0x2ba01477`。
 - [X]  实机发现并修复通知阻塞命令锁的问题；重建、覆盖安装并重载后，成功通知仍显示时也能立即运行诊断。
+- [X]  **0.1.1 离线状态复验**：撤掉探针后重载 Keil_text，界面显示“尚未确认探针在线 / 在线 XR 探针 (0)”，历史地址单独折叠且标注“不计为已连接”；无探针状态下扫描后显示“未发现在线 XR 探针”，诊断确认在线 0 个，Wi‑Fi 查询被明确拒绝而不是访问旧地址。
 - [ ]  尚未执行会改变设备/网络的操作：Wi‑Fi 保存与清除、自己的目标烧录最终确认、探针 ESP 固件实际烧录。已确认目标烧录文件选择器和探针串口选择器能打开，均在确认前取消。
 - [ ]  独立调试适配器（计划中）；USB 自动集成/独立烧录（尚未实现为托管路径）。
 - 更细的实机验收记录见 `VALIDATION.md`。

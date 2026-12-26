@@ -22,7 +22,7 @@ const {
   parseDnsMessage,
   recordsToProbes
 } = require("../src/core/mdns");
-const { dedupeProbes, sanitizeProbe, scanProbes } = require("../src/core/discovery");
+const { dedupeProbes, mergeScanResults, sanitizeProbe, scanProbes } = require("../src/core/discovery");
 const {
   buildFlashArgs,
   ensureApNumber,
@@ -300,6 +300,41 @@ test("discovery: dedupe prefers rich mDNS entry over manual endpoint", async () 
   assert.equal(fallback[0].endpoint, manual.endpoint);
 });
 
+test("discovery: remembered addresses stay offline until a live scan returns them", () => {
+  const savedAt = "2026-12-27T05:00:00.000Z";
+  const remembered = {
+    kind: "wifi",
+    endpoint: "10.0.0.9:3241",
+    host: "10.0.0.9",
+    port: 3241,
+    manual: true,
+    lastSeen: savedAt,
+    detail: "来自 emberprobe.xrdap.spec"
+  };
+  const offline = mergeScanResults([remembered], [], "2026-12-27T07:10:00.000Z");
+  assert.equal(offline.length, 1);
+  assert.equal(offline[0].online, undefined, "a remembered address is not an online flag");
+  assert.equal(offline[0].lastSeen, savedAt, "a failed scan must not refresh lastSeen");
+  assert.equal(offline[0].manual, true);
+
+  const liveMdns = {
+    kind: "wifi",
+    endpoint: "10.0.0.9:3241",
+    host: "10.0.0.9",
+    port: 3241,
+    serial: "XRobot-XRDAP-TEST",
+    chip: "esp32s3",
+    fw: "0.7.0",
+    detail: "mDNS"
+  };
+  const merged = mergeScanResults([remembered], [liveMdns], "2026-12-27T07:10:00.000Z");
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].lastSeen, "2026-12-27T07:10:00.000Z");
+  assert.equal(merged[0].serial, "XRobot-XRDAP-TEST");
+  assert.equal(merged[0].manual, true);
+  assert.equal(sanitizeProbe(merged[0]).lastSeen, "2026-12-27T07:10:00.000Z");
+});
+
 test("extension: activation registers commands and tree without touching any hardware", async () => {
   const Module = require("node:module");
   const originalLoad = Module._load;
@@ -364,7 +399,7 @@ test("extension: activation registers commands and tree without touching any har
     const backing = new Map();
     const context = {
       subscriptions: [],
-      extension: { packageJSON: { version: "0.1.0" } },
+      extension: { packageJSON: { version: "0.1.1" } },
       globalStorageUri: { fsPath: path.join(os.tmpdir(), "xr-probe-bridge-unused-storage") },
       workspaceState: {
         get: (key, fallback) => (backing.has(key) ? backing.get(key) : fallback),
@@ -379,6 +414,46 @@ test("extension: activation registers commands and tree without touching any har
     const roots = bridge.provider.getChildren();
     assert.ok(roots.some((item) => item.id === "group:official"));
     assert.ok(outputLines.some((line) => line.includes("已激活")));
+    // Saved selection/addresses from an earlier session are history, not proof
+    // that a probe is connected after activation or after a failed scan.
+    const stale = {
+      kind: "wifi",
+      name: "10.0.0.9",
+      host: "10.0.0.9",
+      port: 3241,
+      serial: "XRobot-XRDAP-OLD",
+      endpoint: "10.0.0.9:3241",
+      lastSeen: "2026-12-27T05:00:00.000Z"
+    };
+    backing.set("xrProbeBridge.knownProbes", [stale]);
+    backing.set("xrProbeBridge.selectedProbe", stale);
+    let ui = bridge.uiState();
+    assert.equal(ui.hasScanned, false);
+    assert.equal(ui.selected.online, false);
+    assert.equal(ui.probes[0].online, false);
+    let tree = bridge.provider.getChildren();
+    assert.equal(tree[0].label, "尚未确认探针在线");
+    assert.match(tree[0].description, /上次选择/);
+    assert.equal(tree.find((item) => item.id === "group:onlineProbes").label, "在线 XR 探针 (0)");
+    const savedTree = tree.find((item) => item.id === "group:offlineProbes");
+    assert.equal(savedTree.label, "历史/未验证地址 (1)");
+    assert.equal(savedTree.children[0].command, undefined, "history rows must not be selectable as current");
+    assert.throws(() => bridge._requireSelection(), /确认在线/);
+    bridge._lastScanAt = "2026-12-27T07:10:00.000Z";
+    tree = bridge.provider.getChildren();
+    assert.equal(tree[0].label, "未发现在线 XR 探针");
+    assert.equal(tree.find((item) => item.id === "group:onlineProbes").label, "在线 XR 探针 (0)");
+    // Only a successful scan in this session may mark an endpoint online.
+    bridge._liveProbeKeys = new Set(["10.0.0.9:3241"]);
+    ui = bridge.uiState();
+    assert.equal(ui.selected.online, true);
+    assert.equal(ui.probes[0].online, true);
+    tree = bridge.provider.getChildren();
+    assert.match(tree[0].label, /^当前在线：/);
+    assert.equal(tree.find((item) => item.id === "group:onlineProbes").label, "在线 XR 探针 (1)");
+    assert.equal(tree.some((item) => item.id === "group:offlineProbes"), false);
+    assert.equal(bridge._requireSelection().endpoint, "10.0.0.9:3241");
+    bridge._liveProbeKeys = new Set();
     // VS Code keeps non-modal notifications pending until the user acts on or
     // dismisses them. A command must release its busy lock without waiting.
     fakeVscode.window.showWarningMessage = () => new Promise(() => {});

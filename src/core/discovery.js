@@ -27,10 +27,46 @@ function dedupeProbes(probes) {
       continue;
     }
     // Prefer the richer mDNS entry over a bare manually-entered endpoint.
-    const score = (x) => (x.manual ? 0 : 2) + (x.serial ? 1 : 0);
+    const score = (x) => (x.online ? 4 : 0) + (x.manual ? 0 : 2) + (x.serial ? 1 : 0);
     if (score(probe) > score(existing)) byEndpoint.set(key, probe);
   }
   return [...byEndpoint.values()];
+}
+
+/**
+ * Merge a live scan into remembered/manual addresses without ever promoting a
+ * remembered address to "online". Only entries returned by this scan get a
+ * fresh `lastSeen`; a remembered-only entry keeps its old timestamp.
+ *
+ * @param {object[]} remembered previously saved/manual entries
+ * @param {object[]} live entries actually returned by mDNS or USB PnP in this scan
+ * @param {string} [now] ISO timestamp used for live entries
+ * @returns {object[]} persisted probe records including optional `lastSeen`
+ */
+function mergeScanResults(remembered, live, now = new Date().toISOString()) {
+  const merged = new Map();
+  for (const raw of remembered || []) {
+    const probe = sanitizeProbe(raw);
+    if (!probe) continue;
+    merged.set(probe.endpoint.toLowerCase(), probe);
+  }
+  for (const raw of live || []) {
+    const fresh = sanitizeProbe(raw);
+    if (!fresh) continue;
+    const key = fresh.endpoint.toLowerCase();
+    const previous = merged.get(key);
+    if (!previous) {
+      merged.set(key, { ...fresh, lastSeen: now });
+      continue;
+    }
+    const combined = { ...previous, ...fresh, lastSeen: now };
+    for (const field of ["serial", "chip", "fw", "name"]) {
+      if (!fresh[field] && previous[field]) combined[field] = previous[field];
+    }
+    if (previous.manual) combined.manual = true;
+    merged.set(key, combined);
+  }
+  return [...merged.values()];
 }
 
 /**
@@ -148,6 +184,7 @@ function sanitizeProbe(input) {
     detail: cleanText(input.detail)
   };
   if (input.manual === true) probe.manual = true;
+  if (typeof input.lastSeen === "string" && input.lastSeen.trim()) probe.lastSeen = input.lastSeen.trim();
   return probe;
 }
 
@@ -156,6 +193,7 @@ module.exports = {
   cleanText,
   dedupeProbes,
   listSerialPorts,
+  mergeScanResults,
   probeIdentity,
   sanitizeProbe,
   scanProbes,
