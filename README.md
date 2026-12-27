@@ -6,7 +6,7 @@
 
 <p align="center"><img src="media/icon.png" width="220" alt="XR ProbeBridge 图标"></p>
 
-> **开发预览版 0.3.0。** 本项目是独立的第三方项目，不是 EmberProbe 或 XRDAP-ESP 的官方发布。XR ProbeBridge 不修改已安装的官方 EmberProbe 文件，也不复用它的扩展 ID。自动 Wi‑Fi/TCP 集成链路已有实测依据，但打包后的扩展仍需完成文末列出的验收检查。
+> **开发预览版 0.4.0。** 本项目是独立的第三方项目，不是 EmberProbe 或 XRDAP-ESP 的官方发布。XR ProbeBridge 不修改已安装的官方 EmberProbe 文件，也不复用它的扩展 ID。自动 Wi‑Fi/TCP 集成链路已有实测依据，但打包后的扩展仍需完成文末列出的验收检查。
 
 [GitHub 仓库](https://github.com/yang3322oyr/XR-ProbeBridge) · [问题反馈](https://github.com/yang3322oyr/XR-ProbeBridge/issues)
 
@@ -23,8 +23,8 @@ npm install
 打开目录后按 F5 可在扩展开发主机中运行。需要本地 VSIX 时：
 
 ```powershell
-npx @vscode/vsce package --no-dependencies --out xr-probe-bridge-0.3.0.vsix
-code --install-extension .\xr-probe-bridge-0.3.0.vsix
+npx @vscode/vsce package --no-dependencies --out xr-probe-bridge-0.4.0.vsix
+code --install-extension .\xr-probe-bridge-0.4.0.vsix
 ```
 
 正式发布前，请把 `package.json` 中的占位发布者 `local-dev` 替换成你自己的 Marketplace 发布者 ID。
@@ -47,7 +47,7 @@ code --install-extension .\xr-probe-bridge-0.3.0.vsix
 ## 环境要求
 
 - Windows x64 上的 VS Code 1.85 或更高版本（其它平台尚未验证）。
-- 已安装官方 **EmberProbe**（`bakesheep.emberprobe`）。官方扩展至少要运行过一次，并已将其内置 OpenOCD 运行时解压到 EmberProbe 的 `globalStorage`。XR ProbeBridge 会把该运行时复制到自己的存储目录，绝不写入 EmberProbe 的安装目录或运行时目录。
+- 已安装官方 **EmberProbe**（`bakesheep.emberprobe`）。官方扩展至少要运行过一次，并已将其内置 OpenOCD 运行时解压到 EmberProbe 的 `globalStorage`。XR ProbeBridge 会把该运行时复制到自己的存储目录，绝不写入 EmberProbe 的安装目录或运行时目录。官方更新后，助手会通过 `BUILD-INFO.json` 检测托管副本是否过旧，并在重新准备集成时安全刷新。
 - 使用 Wi‑Fi 功能时：XR-DAP 探针与电脑在同一局域网，且 TCP 3241 端口可达。
 - 烧录目标时：已准备对应目标芯片的 Debug `.elf` 或 `.axf` 固件。
 - 可选的探针固件升级流程：Python 环境中有 `esptool` 并位于 `PATH` 中，或设置 `xrProbeBridge.pythonPath`。
@@ -59,7 +59,7 @@ code --install-extension .\xr-probe-bridge-0.3.0.vsix
 3. 重载窗口后不需要先点按钮：插件会用最近一次成功连接的探针自动尝试连接一次。连接成功就直接恢复绿色在线卡；没有最近记录或这次连接失败，则自动扫描 USB 和局域网探针。也可以随时点击 **扫描 XR 探针** 手动重试；探针正忙、无法响应 mDNS 时仍可用 **添加地址** 输入 `host:port`。
 4. 在“在线 XR 探针”卡片中点击要使用的探针，将其设为当前探针。
 5. 点击 **准备官方 EmberProbe 集成**，它会：
-   - 把官方 OpenOCD 运行时复制到 XR ProbeBridge 自己的 `globalStorage`；
+- 把官方 OpenOCD 运行时复制到 XR ProbeBridge 自己的 `globalStorage`；如果托管副本来自较旧的官方构建，先安全替换旧副本并恢复其只读来源（官方文件本身不改）；
    - 写入 `scripts/interface/xr-openocd.cfg`，直接连接所选探针端点；
    - 在托管副本的 `scripts/target/stm32g4x.cfg` 中补上 `-ap-num 0`；
    - 保存 `backend`、`openocdPath`、`xrdap.spec` 原来在工作区中的值，然后写入新的公开设置。
@@ -112,6 +112,16 @@ code --install-extension .\xr-probe-bridge-0.3.0.vsix
 - 官方集成卡片不再提供“选择 MCU 目标”“连接诊断”或重复刷新按钮。托管副本始终准备已验证的 STM32G4 AP 修正，但具体 MCU 目标由官方 EmberProbe 自己检测。
 - 没有在线 Wi‑Fi/TCP 探针时，“准备官方集成”、Wi‑Fi 查询/配置/清除和目标烧录按钮会灰显，悬停说明原因；探针固件升级入口仍可单独打开串口选择。
 
+### 托管 OpenOCD 的版本感知刷新
+
+从 **0.4.0** 起，助手会读取官方已解压运行时的 `BUILD-INFO.json`，比较其中 `buildId` 和 `openocdRevision` 与托管副本的身份；没有 `buildId` 时回退到 `BUILD-INFO.json` 内容指纹及来源目录标记，不用文件时间猜版本。
+
+- 发现官方运行时与托管副本不同，侧栏“官方 EmberProbe 集成”显示琥珀色警告：**官方 EmberProbe 的 OpenOCD 已更新，请重新准备官方集成以刷新托管副本**。
+- 只有点击 **准备官方集成** 并在确认框选择“继续准备”才刷新。普通烧录、选择目标、查询、扫描等操作不会在后台擅自替换正在被官方使用的 OpenOCD。
+- 刷新过程：把官方运行时复制到同目录临时副本 → 写入助手来源标记 → 将旧托管副本移为备份 → 新副本原子改名为 `openocd` → 清理备份。随后重新生成 `interface/xr-openocd.cfg`，并在新的 `target/stm32g4x.cfg` 上重新补 `-ap-num 0`。官方源文件始终只读。
+- 若旧副本正被官方采样/调试占用、无法移开，会报错并提示先停止官方会话和重新加载窗口；旧副本保持原样。若新副本替换失败，会把备份恢复回原位置，不会留下半安装目录。
+- 新副本的来源、官方 buildId、OpenOCD revision 和安装时间写在托管目录的 `.xr-probe-bridge-origin.json`；刷新成功后警告消失。若官方扩展尚未解压更新后的运行时，则要等它完成一次自动解压后再次准备。
+
 ## 命令
 
 
@@ -120,7 +130,7 @@ code --install-extension .\xr-probe-bridge-0.3.0.vsix
 | `XR ProbeBridge: 扫描 XR 探针` | mDNS + USB PnP 扫描；成功后只保留当前实际识别的连接并清理其它历史 |
 | `手动添加探针地址`             | 手动添加`host[:port]`                                         |
 | `选择当前探针`                 | 仅从本次连接/扫描确认在线的探针中选择                         |
-| `准备官方 EmberProbe 集成`     | 复制托管运行时、修正 STM32G4 AP、写入 EmberProbe 公开设置     |
+| `准备官方 EmberProbe 集成`     | 复制或按官方 BUILD-INFO 刷新托管运行时、修正 STM32G4 AP、写入 EmberProbe 公开设置 |
 | `撤销官方集成设置`             | 恢复上述三个设置在工作区中原有的值                            |
 | `查询 XR 探针 Wi‑Fi 状态`     | 厂商命令`0x86/0`：状态、SSID、IP、RSSI                        |
 | `配置 XR 探针 Wi‑Fi`          | 厂商命令`0x86/1`：保存 SSID/密码，探针重启网络                |
@@ -167,7 +177,7 @@ target create $_TARGETNAME cortex_m -endian $_ENDIAN -dap $_CHIPNAME.dap -ap-num
 
 ### 官方更新后 XR 又变慢了
 
-XR ProbeBridge 把 OpenOCD 复制到自己的存储目录，所以官方重新解压运行时不会擦掉助手副本。如果你仍使用手动修改过的官方缓存，那不受支持，更新时会被覆盖。检查侧栏官方集成警告和输出面板的 XR ProbeBridge 日志后，重新执行 **准备官方 EmberProbe 集成**，切回托管副本即可。
+XR ProbeBridge 把 OpenOCD 复制到自己的存储目录，所以官方重新解压运行时不会立刻擦掉助手副本。从 **0.4.0** 起不要再手动删除托管目录：侧栏发现官方 `BUILD-INFO.json` 与托管副本不一致时会显示琥珀色更新警告，检查输出面板的 XR ProbeBridge 日志后，停止官方采样/调试并重新执行 **准备官方 EmberProbe 集成** 即可安全刷新并重新应用接口与 G4 修正。如果仍使用手动修改过的官方缓存，那不受支持，更新时会被覆盖。
 
 ### Wi‑Fi 密码如何处理
 
@@ -200,7 +210,7 @@ src/core/endpoint.js      探针端点解析 / emberprobe.xrdap.spec 格式化
 src/core/protocol.js      DAP-over-TCP 帧编解码 + XR 厂商 0x86 命令
 src/core/mdns.js          无第三方依赖的 mDNS 查询/解析
 src/core/discovery.js     mDNS/USB/手动地址合并、串口列表
-src/core/openocd.js       托管运行时复制、直连接口、AP 修正、烧录参数
+src/core/openocd.js       按 BUILD-INFO 标识托管运行时、临时/备份式刷新、直连接口、AP 修正、烧录参数
 src/core/esptool.js       探针 ESP 固件参数构造
 src/core/process.js       不经过 shell 的子进程执行与取消支持
 ```
@@ -229,6 +239,7 @@ XR ProbeBridge 不写入 EmberProbe 的私有 `workspaceState` 或状态数据�
 - [X]  **0.1.1 离线状态复验**：撤掉探针后重载 Keil_text，界面显示“尚未确认探针在线 / 在线 XR 探针 (0)”，历史地址单独折叠且标注“不计为已连接”；无探针状态下扫描后显示“未发现在线 XR 探针”，诊断确认在线 0 个，Wi‑Fi 查询被明确拒绝而不是访问旧地址。
 - [X]  **0.2.0 卡片式侧栏实机验收**：WebviewView 在 Keil_text 正常渲染；重载后显示琥珀色“尚未确认探针在线”卡；点击卡片上的“扫描 XR 探针”经 Webview 消息桥调用扩展命令并回推状态，探针在线时切换为绿色“当前在线探针”，元数据方格、在线探针卡、可用的 Wi‑Fi/维护按钮与折叠历史均正确显示。
 - [X]  **0.3.0 自动重连、历史清理与动态扫描实机验收**：探针在线时重载 Keil_text，无需点击任何按钮即自动 `DAP_Info` 重连成功，持久记录只保留当前探针；探针离线时重载，自动尝试失败后自动扫描，侧栏只显示离线提示且没有任何历史卡片；扫描时顶部出现带旋转指示器、动态秒数和红色“重置”的状态条，其余卡片变暗；成功后历史记录被清理、在线卡片恢复。详见 `VALIDATION.md`。
+- [X]  **0.4.0 官方 OpenOCD 版本感知刷新实机验收**：0.3.0 托管副本的 BUILD-INFO 为旧构建 `0f231219… / e5888bda…`，官方 0.9.8 为 `42b613a5… / 782e24ef5…`；安装 0.4.0 后侧栏立即提示托管副本过旧，取代原先的“已准备”显示。确认“准备官方集成”后实机把托管副本刷新到新 buildId/revision，重新生成指向当前 `.116` 探针的 `xr-openocd.cfg` 并重新补 `-ap-num 0`；状态由“待检查”变绿色“已准备”，无 `.backup`/`.installing` 残留。失败回滚、占用保护和被动调用不刷新由自动化测试覆盖。
 - [ ]  尚未执行会改变设备/网络的操作：Wi‑Fi 保存与清除、自己的目标烧录最终确认、探针 ESP 固件实际烧录。已确认目标烧录文件选择器和探针串口选择器能打开，均在确认前取消。
 - [ ]  独立调试适配器（计划中）；USB 自动集成/独立烧录（尚未实现为托管路径）。
 - 更细的实机验收记录见 `VALIDATION.md`。

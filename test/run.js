@@ -29,8 +29,10 @@ const {
   ensureApNumber,
   findOfficialRuntime,
   installManagedRuntime,
+  managedRuntimeStatus,
   prepareManagedFiles,
   renderXrInterface,
+  runtimeIdentity,
   safeTargetFile,
   supportsKnownApPatch
 } = require("../src/core/openocd");
@@ -264,6 +266,135 @@ test("OpenOCD: managed runtime copy is isolated and target gets AP number", asyn
   }
 });
 
+test("OpenOCD: managed runtime refreshes when official BUILD-INFO changes and reapplies G4 patch", async () => {
+  const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "xr-probe-bridge-refresh-"));
+  try {
+    async function writeRuntime(root, { buildId, revision, marker }) {
+      const scripts = path.join(root, "openocd", "scripts");
+      await fsp.mkdir(path.join(root, "bin"), { recursive: true });
+      await fsp.mkdir(path.join(scripts, "interface"), { recursive: true });
+      await fsp.mkdir(path.join(scripts, "target"), { recursive: true });
+      await fsp.writeFile(path.join(root, "bin", "openocd.exe"), `dummy exe ${marker}`);
+      await fsp.writeFile(
+        path.join(scripts, "target", "stm32g4x.cfg"),
+        `# official build ${marker}\ntarget create $_TARGETNAME cortex_m -endian little -dap $_CHIPNAME.dap\n`
+      );
+      await fsp.writeFile(path.join(scripts, "target", "stm32f4x.cfg"), `# f4 ${marker}\n`);
+      await fsp.writeFile(path.join(scripts, "interface", "cmsis-dap.cfg"), "# fixture\n");
+      await fsp.writeFile(path.join(root, "BUILD-INFO.json"), JSON.stringify({ buildId, identity: { openocdRevision: revision } }, null, 2));
+    }
+    const sourceOld = path.join(tmp, "official-0.9.6", "openocd-win32-x64-oldhash");
+    const sourceNew = path.join(tmp, "official-0.9.8", "openocd-win32-x64-newhash");
+    const managed = path.join(tmp, "extension-storage", "openocd");
+    await writeRuntime(sourceOld, { buildId: "build-old", revision: "rev-e5888", marker: "old" });
+    await writeRuntime(sourceNew, { buildId: "build-new", revision: "rev-782e", marker: "new" });
+    const first = await installManagedRuntime(sourceOld, managed, { platform: "win32" });
+    assert.equal(first.buildId, "build-old");
+    assert.equal(first.openocdRevision, "rev-e5888");
+    assert.equal(runtimeIdentity(managed).buildId, "build-old");
+    await prepareManagedFiles(first, { host: "10.0.0.50", port: 3241, targetFile: "stm32g4x.cfg" });
+    const statusOld = managedRuntimeStatus(sourceOld, managed, { platform: "win32" });
+    assert.equal(statusOld.available, true);
+    assert.equal(statusOld.updateAvailable, false);
+    assert.equal(statusOld.reason, "current");
+    const statusNew = managedRuntimeStatus(sourceNew, managed, { platform: "win32" });
+    assert.equal(statusNew.updateAvailable, true);
+    assert.equal(statusNew.reason, "build-id");
+    assert.equal(statusNew.source.buildId, "build-new");
+    assert.equal(statusNew.managed.buildId, "build-old");
+    // Existing callers keep the current copy unless an explicit refresh is requested.
+    const passive = await installManagedRuntime(sourceNew, managed, { platform: "win32" });
+    assert.equal(passive.buildId, "build-old");
+    assert.match(await fsp.readFile(path.join(managed, "openocd", "scripts", "target", "stm32g4x.cfg"), "utf8"), /-ap-num 0/);
+    // The official prepare path requests the swap, which brings in the new
+    // runtime unchanged and removes the old interface/AP modifications.
+    const refreshed = await installManagedRuntime(sourceNew, managed, { platform: "win32", refresh: true });
+    assert.equal(refreshed.buildId, "build-new");
+    assert.equal(refreshed.openocdRevision, "rev-782e");
+    assert.equal(refreshed.g4Patched, false);
+    const refreshedG4 = await fsp.readFile(path.join(managed, "openocd", "scripts", "target", "stm32g4x.cfg"), "utf8");
+    assert.match(refreshedG4, /official build new/);
+    assert.doesNotMatch(refreshedG4, /-ap-num/);
+    await assert.rejects(fsp.access(path.join(managed, "openocd", "scripts", "interface", "xr-openocd.cfg")));
+    const preparedAgain = await prepareManagedFiles(refreshed, { host: "10.0.0.51", port: 3241, targetFile: "stm32g4x.cfg" });
+    assert.equal(preparedAgain.apPatch.applied, true);
+    const patchedG4 = await fsp.readFile(path.join(managed, "openocd", "scripts", "target", "stm32g4x.cfg"), "utf8");
+    assert.match(patchedG4, /official build new/);
+    assert.equal(patchedG4.match(/-ap-num 0/g).length, 1);
+    const interfaceAfter = await fsp.readFile(path.join(managed, "openocd", "scripts", "interface", "xr-openocd.cfg"), "utf8");
+    assert.match(interfaceAfter, /cmsis-dap tcp host 10\.0\.0\.51/);
+    assert.equal(managedRuntimeStatus(sourceNew, managed, { platform: "win32" }).updateAvailable, false);
+    assert.equal(managedRuntimeStatus(sourceNew, managed, { platform: "win32" }).reason, "current");
+    const siblings = await fsp.readdir(path.dirname(managed));
+    assert.equal(siblings.filter((name) => /\.(backup|installing)-/.test(name)).length, 0, "successful refresh must remove temporary and backup copies");
+    assert.equal(runtimeIdentity(sourceOld).buildId, "build-old", "official source must remain untouched");
+  } finally {
+    await fsp.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("OpenOCD: failed managed refresh restores the old runtime and locked copy reports a busy error", async () => {
+  const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "xr-probe-bridge-rollback-"));
+  const originalRename = fsp.rename;
+  try {
+    async function writeRuntime(root, buildId, marker) {
+      const scripts = path.join(root, "openocd", "scripts");
+      await fsp.mkdir(path.join(root, "bin"), { recursive: true });
+      await fsp.mkdir(path.join(scripts, "interface"), { recursive: true });
+      await fsp.mkdir(path.join(scripts, "target"), { recursive: true });
+      await fsp.writeFile(path.join(root, "bin", "openocd.exe"), `dummy ${marker}`);
+      await fsp.writeFile(path.join(scripts, "target", "stm32g4x.cfg"), `# ${marker}\ntarget create $_TARGETNAME cortex_m -endian little -dap $_CHIPNAME.dap\n`);
+      await fsp.writeFile(path.join(scripts, "interface", "cmsis-dap.cfg"), "# fixture\n");
+      await fsp.writeFile(path.join(root, "BUILD-INFO.json"), JSON.stringify({ buildId, identity: { openocdRevision: marker } }));
+    }
+    const oldSource = path.join(tmp, "official", "openocd-win32-x64-old");
+    const newSource = path.join(tmp, "official", "openocd-win32-x64-new");
+    const managed = path.join(tmp, "storage", "openocd");
+    await writeRuntime(oldSource, "old-build", "rev-old");
+    await writeRuntime(newSource, "new-build", "rev-new");
+    const installed = await installManagedRuntime(oldSource, managed, { platform: "win32" });
+    await prepareManagedFiles(installed, { host: "10.0.0.52", port: 3241, targetFile: "stm32g4x.cfg" });
+    // Simulate the new directory becoming unusable after the old copy was
+    // moved aside. The old runtime must be restored intact.
+    let renameCalls = 0;
+    fsp.rename = async (...args) => {
+      renameCalls += 1;
+      if (renameCalls === 2) throw Object.assign(new Error("simulated rename failure"), { code: "EBUSY" });
+      return originalRename(...args);
+    };
+    await assert.rejects(
+      installManagedRuntime(newSource, managed, { platform: "win32", refresh: true }),
+      /simulated rename failure/
+    );
+    fsp.rename = originalRename;
+    assert.equal(renameCalls, 3, "old -> backup, failed temp -> destination, backup -> old");
+    const restored = runtimeIdentity(managed);
+    assert.equal(restored.buildId, "old-build");
+    assert.equal(restored.openocdRevision, "rev-old");
+    assert.match(await fsp.readFile(path.join(managed, "openocd", "scripts", "target", "stm32g4x.cfg"), "utf8"), /-ap-num 0/);
+    assert.match(await fsp.readFile(path.join(managed, "openocd", "scripts", "interface", "xr-openocd.cfg"), "utf8"), /10\.0\.0\.52/);
+    let siblings = await fsp.readdir(path.dirname(managed));
+    assert.equal(siblings.filter((name) => /\.(backup|installing)-/.test(name)).length, 0);
+    // If Windows refuses to move the old runtime because its executable is in
+    // use, report a clear busy error and leave it untouched.
+    fsp.rename = async () => {
+      throw Object.assign(new Error("simulated sharing violation"), { code: "EPERM" });
+    };
+    await assert.rejects(
+      installManagedRuntime(newSource, managed, { platform: "win32", refresh: true }),
+      (error) => error.code === "XR_RUNTIME_IN_USE" && /正在被 EmberProbe 的采样或调试使用/.test(error.message)
+    );
+    fsp.rename = originalRename;
+    assert.equal(runtimeIdentity(managed).buildId, "old-build");
+    assert.match(await fsp.readFile(path.join(managed, "openocd", "scripts", "target", "stm32g4x.cfg"), "utf8"), /-ap-num 0/);
+    siblings = await fsp.readdir(path.dirname(managed));
+    assert.equal(siblings.filter((name) => /\.(backup|installing)-/.test(name)).length, 0);
+  } finally {
+    fsp.rename = originalRename;
+    await fsp.rm(tmp, { recursive: true, force: true });
+  }
+});
+
 test("esptool: arguments are built without a shell and invalid inputs are rejected", () => {
   const firmware = path.resolve("/tmp/xrdap-esp32s3.bin");
   assert.deepEqual(
@@ -341,7 +472,7 @@ test("view model: hides history and emits only confirmed online probes and activ
   const live = { kind: "wifi", endpoint: "10.0.0.9:3241", serial: "NEW", chip: "esp32s3", fw: "0.7.0", online: true };
   const mixed = buildViewModel(
     { selected: old, probes: [old, live], hasScanned: true, integration: { level: "warning", summary: "未集成" } },
-    "0.3.0"
+    "0.4.0"
   );
   assert.equal(mixed.status.heading, "检测到 1 个在线探针");
   assert.equal(mixed.counts.online, 1);
@@ -349,14 +480,14 @@ test("view model: hides history and emits only confirmed online probes and activ
   assert.ok(!JSON.stringify(mixed).includes("OLD"), "an offline address must not appear in the UI model");
   const noSelection = buildViewModel(
     { selected: null, probes: [live], hasScanned: true, integration: { level: "info", summary: "未准备" } },
-    "0.3.0"
+    "0.4.0"
   );
   assert.equal(noSelection.status.heading, "检测到 1 个在线探针");
   assert.match(noSelection.status.primary, /从下方在线列表选择/);
   assert.equal(noSelection.canSelect, true);
   const offline = buildViewModel(
     { selected: old, probes: [old], hasScanned: true, integration: { level: "warning", summary: "未集成" } },
-    "0.3.0"
+    "0.4.0"
   );
   assert.equal(offline.status.heading, "未发现在线 XR 探针");
   assert.ok(!JSON.stringify(offline).includes("OLD"), "offline status must not show the old serial");
@@ -369,7 +500,7 @@ test("view model: hides history and emits only confirmed online probes and activ
       activity: { kind: "scanning", message: "正在扫描 USB 和局域网 XR 探针…", startedAt: 123456 },
       integration: { level: "ok", summary: "已准备" }
     },
-    "0.3.0"
+    "0.4.0"
   );
   assert.equal(active.activity.kind, "scanning");
   assert.match(active.activity.message, /正在扫描/);
@@ -460,7 +591,7 @@ test("extension: activation registers commands and webview without touching any 
     const backing = new Map();
     const context = {
       subscriptions: [],
-      extension: { packageJSON: { version: "0.3.0" } },
+      extension: { packageJSON: { version: "0.4.0" } },
       extensionUri: new FakeUri(path.join(__dirname, "..")),
       globalStorageUri: { fsPath: path.join(os.tmpdir(), "xr-probe-bridge-unused-storage") },
       workspaceState: {
@@ -479,7 +610,7 @@ test("extension: activation registers commands and webview without touching any 
     assert.equal(bridge.uiState().probes.length, 0);
     assert.ok(outputLines.some((line) => line.includes("已激活")));
     assert.equal(bridge.uiState().activity, null);
-    let viewModel = buildViewModel(bridge.uiState(), "0.3.0");
+    let viewModel = buildViewModel(bridge.uiState(), "0.4.0");
     assert.equal(viewModel.status.tone, "idle");
     assert.equal(viewModel.status.heading, "尚未确认探针在线");
     assert.equal(viewModel.counts.online, 0);
@@ -501,7 +632,7 @@ test("extension: activation registers commands and webview without touching any 
     assert.equal(ui.hasScanned, false);
     assert.equal(ui.selected.online, false);
     assert.equal(ui.probes[0].online, false);
-    viewModel = buildViewModel(ui, "0.3.0");
+    viewModel = buildViewModel(ui, "0.4.0");
     assert.equal(viewModel.status.tone, "history");
     assert.equal(viewModel.status.heading, "尚未确认探针在线");
     assert.ok(!JSON.stringify(viewModel).includes("OLD"), "offline history must not be displayed");
@@ -511,7 +642,7 @@ test("extension: activation registers commands and webview without touching any 
     assert.equal(viewModel.canPrepareOfficial, false);
     assert.throws(() => bridge._requireSelection(), /确认在线/);
     bridge._lastScanAt = "2026-12-27T07:10:00.000Z";
-    viewModel = buildViewModel(bridge.uiState(), "0.3.0");
+    viewModel = buildViewModel(bridge.uiState(), "0.4.0");
     assert.equal(viewModel.status.heading, "未发现在线 XR 探针");
     assert.equal(viewModel.counts.online, 0);
     // Only a successful scan in this session may mark an endpoint online.
@@ -519,7 +650,7 @@ test("extension: activation registers commands and webview without touching any 
     ui = bridge.uiState();
     assert.equal(ui.selected.online, true);
     assert.equal(ui.probes[0].online, true);
-    viewModel = buildViewModel(ui, "0.3.0");
+    viewModel = buildViewModel(ui, "0.4.0");
     assert.equal(viewModel.status.tone, "online");
     assert.equal(viewModel.status.heading, "当前在线探针");
     assert.equal(viewModel.counts.online, 1);

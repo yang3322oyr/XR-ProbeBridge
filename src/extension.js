@@ -16,6 +16,7 @@ const {
   installManagedRuntime,
   inspectManagedRuntime,
   listTargetConfigs,
+  managedRuntimeStatus,
   prepareManagedFiles,
   safeTargetFile
 } = require("./core/openocd");
@@ -187,6 +188,13 @@ class XrProbeBridgeExtension {
       return { level: "warning", summary: "未指向 XR ProbeBridge 管理的 OpenOCD" };
     }
     if (spec !== expectedSpec) return { level: "warning", summary: "官方 xrdap.spec 与当前探针不一致" };
+    const officialRuntime = findOfficialRuntime();
+    if (officialRuntime) {
+      const freshness = managedRuntimeStatus(officialRuntime.root, this._managedRoot());
+      if (freshness.updateAvailable) {
+        return { level: "warning", summary: "官方 EmberProbe 的 OpenOCD 已更新，请重新准备官方集成以刷新托管副本" };
+      }
+    }
     // The official extension detects the MCU target itself. XR ProbeBridge
     // only prepares the managed OpenOCD scripts (including the STM32G4 AP fix).
     if (!runtime.g4Patched) return { level: "warning", summary: "STM32G4 目标缺少 AP 修正，请重新准备官方集成" };
@@ -491,14 +499,30 @@ class XrProbeBridgeExtension {
     this.provider.refresh();
   }
 
-  async _ensureManagedRuntime() {
+  async _ensureManagedRuntime({ refresh = false } = {}) {
     const managedRoot = this._managedRoot();
     let runtime = inspectManagedRuntime(managedRoot);
-    if (runtime.installed) return runtime;
-    if (!vscode.extensions.getExtension(OFFICIAL_EXTENSION_ID)) {
+    const officialInstalled = Boolean(vscode.extensions.getExtension(OFFICIAL_EXTENSION_ID));
+    const source = officialInstalled ? findOfficialRuntime() : null;
+    if (runtime.installed) {
+      if (!refresh || !source) return runtime;
+      const freshness = managedRuntimeStatus(source.root, managedRoot);
+      if (!freshness.updateAvailable) return runtime;
+      const oldLabel = runtime.buildId || runtime.openocdRevision || "未知构建";
+      const newLabel = freshness.source.buildId || freshness.source.openocdRevision || "新版本";
+      this.log(`检测到官方 OpenOCD 已更新（托管 ${oldLabel} → 官方 ${newLabel}）；正在刷新托管副本…`);
+      await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: "XR ProbeBridge：刷新助手自己的 OpenOCD…" },
+        () => installManagedRuntime(source.root, managedRoot, { refresh: true })
+      );
+      runtime = inspectManagedRuntime(managedRoot);
+      if (!runtime.installed) throw new Error("刷新后的 OpenOCD 副本不完整。");
+      this.log(`托管 OpenOCD 已刷新：buildId=${runtime.buildId || "未知"}，OpenOCD revision=${runtime.openocdRevision || "未知"}。`);
+      return runtime;
+    }
+    if (!officialInstalled) {
       throw new Error("未检测到官方 EmberProbe 扩展。请先安装 EmberProbe，或者保留已有官方 OpenOCD 后再重试。");
     }
-    const source = findOfficialRuntime();
     if (!source) {
       throw new Error("未找到官方 EmberProbe 已解压的内置 OpenOCD。请先在官方侧栏完成一次“检查 OpenOCD 环境/自动检测”，再重试。");
     }
@@ -509,7 +533,7 @@ class XrProbeBridgeExtension {
     );
     runtime = inspectManagedRuntime(managedRoot);
     if (!runtime.installed) throw new Error("OpenOCD 副本安装失败。");
-    this.log(`OpenOCD 副本已就绪：${runtime.root}`);
+    this.log(`OpenOCD 副本已就绪：${runtime.root}；buildId=${runtime.buildId || "未知"}，OpenOCD revision=${runtime.openocdRevision || "未知"}。`);
     return runtime;
   }
 
@@ -554,19 +578,19 @@ class XrProbeBridgeExtension {
           `端点：${endpoint.endpoint}`,
           "",
           "将执行：",
-          "1. 把官方已安装的 OpenOCD 复制到 XR ProbeBridge 自己的存储目录（官方文件只读，不修改）。",
+          "1. 把官方已安装的 OpenOCD 复制到 XR ProbeBridge 自己的存储目录（官方文件只读，不修改）。若官方更新后托管副本已过旧，会在这里安全替换并重新生成接口与 G4 修正。",
           "2. 在助手副本里生成直连 xr-openocd.cfg，并为 STM32G4 补 -ap-num 0。",
           "3. 写入当前工作区的公开设置：emberprobe.backend、openocdPath、xrdap.spec。",
           "4. MCU 目标由官方 EmberProbe 自动检测，XR ProbeBridge 不要求手动选择目标。",
           "5. 首次仍需你在官方 EmberProbe 侧栏手动选择 xr-openocd.cfg。",
           "",
-          "继续前请先停止官方采样/调试。"
+          "继续前请先停止官方采样/调试，否则旧托管副本可能被占用而无法刷新。"
         ].join("\n")
       },
       "继续准备"
     );
     if (!approved) return;
-    const runtime = await this._ensureManagedRuntime();
+    const runtime = await this._ensureManagedRuntime({ refresh: true });
     const assets = await prepareManagedFiles(runtime, {
       host: endpoint.host,
       port: endpoint.port,

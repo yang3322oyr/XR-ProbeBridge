@@ -4,10 +4,13 @@ const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
+const crypto = require("node:crypto");
 
 const INTERFACE_NAME = "xr-openocd.cfg";
 const STM32G4_TARGET = "stm32g4x.cfg";
 const SUPPORTED_TCP_ONLY = true;
+const BUILD_INFO_NAME = "BUILD-INFO.json";
+const MANAGED_ORIGIN_NAME = ".xr-probe-bridge-origin.json";
 
 /**
  * Render the OpenOCD interface used for a direct Wi-Fi/TCP XR probe connection.
@@ -146,26 +149,131 @@ function findOfficialRuntime(options = {}) {
 }
 
 /**
- * Copy an official OpenOCD runtime into XR ProbeBridge's own storage. The copy is
- * installed atomically via a temporary directory and never writes to the source.
+ * Identify an extracted official runtime. BUILD-INFO.json is written by the
+ * official extension and changes when its bundled OpenOCD or target scripts
+ * change. The raw-file fingerprint is a fallback for builds without a buildId.
  */
-async function installManagedRuntime(sourceRoot, managedRoot, { platform = process.platform } = {}) {
+function runtimeIdentity(runtimeRoot) {
+  let raw = "";
+  let buildId = "";
+  let openocdRevision = "";
+  try {
+    raw = fs.readFileSync(path.join(runtimeRoot, BUILD_INFO_NAME), "utf8");
+    try {
+      const info = JSON.parse(raw);
+      buildId = String(info.buildId || "").trim();
+      openocdRevision = String(info.identity?.openocdRevision || info.openocdRevision || "").trim();
+    } catch {
+      /* A fingerprint below still distinguishes a changed file. */
+    }
+  } catch {
+    /* Development/builds without BUILD-INFO fall back to the source marker. */
+  }
+  let origin = null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(runtimeRoot, MANAGED_ORIGIN_NAME), "utf8"));
+    if (parsed && typeof parsed === "object") origin = parsed;
+  } catch {
+    /* Not a managed copy or an older copy without an origin marker. */
+  }
+  return {
+    buildId,
+    openocdRevision,
+    fingerprint: raw ? crypto.createHash("sha256").update(raw).digest("hex") : "",
+    sourceKey: String(origin?.sourceRootName || path.basename(runtimeRoot))
+  };
+}
+
+/**
+ * Decide whether our stable managed copy should be replaced by the runtime
+ * currently extracted by official EmberProbe. BUILD-INFO is authoritative;
+ * filesystem timestamps are deliberately not used as evidence of a new build.
+ */
+function managedRuntimeStatus(officialRoot, managedRoot, { platform = process.platform } = {}) {
+  if (!officialRoot || !isRuntimeDirectory(officialRoot, platform)) {
+    return { available: false, updateAvailable: false, reason: "official-unavailable", source: null, managed: null };
+  }
+  const managed = inspectManagedRuntime(managedRoot, platform);
+  const source = runtimeIdentity(officialRoot);
+  if (!managed.installed) {
+    return { available: true, updateAvailable: true, reason: "missing", source, managed: null };
+  }
+  const current = runtimeIdentity(managedRoot);
+  let reason = "";
+  if (source.buildId && current.buildId) {
+    if (source.buildId !== current.buildId) reason = "build-id";
+  } else if (source.fingerprint && current.fingerprint) {
+    if (source.fingerprint !== current.fingerprint) reason = "fingerprint";
+  } else if (source.openocdRevision && current.openocdRevision) {
+    if (source.openocdRevision !== current.openocdRevision) reason = "openocd-revision";
+  } else if (source.sourceKey !== current.sourceKey) {
+    reason = "source-key";
+  }
+  return { available: true, updateAvailable: Boolean(reason), reason: reason || "current", source, managed: current };
+}
+
+function runtimeBusyError(error) {
+  return Object.assign(
+    new Error(
+      "无法刷新 XR ProbeBridge 的 OpenOCD 副本：旧副本可能正在被 EmberProbe 的采样或调试使用。请先停止官方的采样/调试并重新加载窗口，然后再次执行“准备官方集成”。"
+    ),
+    { code: "XR_RUNTIME_IN_USE", cause: error }
+  );
+}
+
+/**
+ * Copy an official OpenOCD runtime into XR ProbeBridge's own storage. A first
+ * install is copied to a temporary sibling before rename. With refresh:true an
+ * existing managed copy is swapped behind a backup, so a failed copy or locked
+ * executable never leaves a partial runtime in place. The source is read-only.
+ */
+async function installManagedRuntime(sourceRoot, managedRoot, { platform = process.platform, refresh = false } = {}) {
   if (!isRuntimeDirectory(sourceRoot, platform)) throw new Error("找不到可用的官方 EmberProbe OpenOCD 运行时。请先安装并激活官方 EmberProbe。");
   const destination = managedRoot;
-  if (isRuntimeDirectory(destination, platform)) return inspectManagedRuntime(destination, platform);
+  if (isRuntimeDirectory(destination, platform) && !refresh) return inspectManagedRuntime(destination, platform);
   await fsp.mkdir(path.dirname(destination), { recursive: true });
-  const temporary = `${destination}.installing-${process.pid}-${Date.now()}`;
+  const suffix = `${process.pid}-${Date.now()}`;
+  const temporary = `${destination}.installing-${suffix}`;
+  const backup = `${destination}.backup-${suffix}`;
   try {
     await fsp.cp(sourceRoot, temporary, { recursive: true, errorOnExist: false, force: false });
     if (!isRuntimeDirectory(temporary, platform)) throw new Error("复制后的 OpenOCD 运行时不完整");
+    const sourceInfo = runtimeIdentity(sourceRoot);
+    const origin = {
+      schemaVersion: 1,
+      sourceRootName: path.basename(sourceRoot),
+      sourceBuildId: sourceInfo.buildId,
+      sourceOpenocdRevision: sourceInfo.openocdRevision,
+      installedAt: new Date().toISOString()
+    };
+    await fsp.writeFile(path.join(temporary, MANAGED_ORIGIN_NAME), `${JSON.stringify(origin, null, 2)}\n`, "utf8");
+    let hadExisting = false;
     try {
-      await fsp.rename(temporary, destination);
-    } catch (error) {
-      if (isRuntimeDirectory(destination, platform)) {
-        await fsp.rm(temporary, { recursive: true, force: true }).catch(() => {});
-      } else {
+      hadExisting = fs.existsSync(destination);
+    } catch {
+      hadExisting = false;
+    }
+    if (hadExisting) {
+      try {
+        await fsp.rename(destination, backup);
+      } catch (error) {
+        throw runtimeBusyError(error);
+      }
+      try {
+        await fsp.rename(temporary, destination);
+      } catch (error) {
+        try {
+          await fsp.rename(backup, destination);
+        } catch {
+          /* Keep the original error; the backup path remains recoverable. */
+        }
         throw error;
       }
+      // The new runtime is already live. A leftover backup is harmless and may
+      // be cleaned by the next refresh if a scanner briefly holds a file.
+      await fsp.rm(backup, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
+    } else {
+      await fsp.rename(temporary, destination);
     }
   } catch (error) {
     await fsp.rm(temporary, { recursive: true, force: true }).catch(() => {});
@@ -188,7 +296,18 @@ function inspectManagedRuntime(managedRoot, platform = process.platform) {
   } catch {
     g4Patched = false;
   }
-  return { installed: true, root: managedRoot, executable, scriptsRoot, interfaceFile, g4Patched };
+  const identity = runtimeIdentity(managedRoot);
+  return {
+    installed: true,
+    root: managedRoot,
+    executable,
+    scriptsRoot,
+    interfaceFile,
+    g4Patched,
+    buildId: identity.buildId,
+    openocdRevision: identity.openocdRevision,
+    identity
+  };
 }
 
 function safeTargetFile(scriptsRoot, targetFile) {
@@ -275,9 +394,11 @@ module.exports = {
   installManagedRuntime,
   isRuntimeDirectory,
   listTargetConfigs,
+  managedRuntimeStatus,
   officialRuntimeCandidates,
   prepareManagedFiles,
   renderXrInterface,
+  runtimeIdentity,
   safeTargetFile,
   scriptsRootForRuntime,
   supportsKnownApPatch,

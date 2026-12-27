@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.4.0 — 2026-12-27
+
+### Added
+
+- Detect stale managed OpenOCD copies using official `BUILD-INFO.json`:
+  compare `buildId`/`openocdRevision` (then a content fingerprint and source
+  directory marker for builds without an ID) instead of trusting file times.
+  The integration card now warns when official EmberProbe ships a newer
+  runtime than the managed copy.
+- Refresh the managed runtime only through the explicit approved “准备官方
+  EmberProbe 集成” flow. The official runtime is copied to a temporary
+  sibling, the old managed copy is moved to a backup, and the new copy is
+  swapped in atomically. The direct-TCP interface and STM32G4 `-ap-num 0`
+  patch are then regenerated on the new runtime.
+
+### Fixed
+
+- Existing managed copies are no longer permanently pinned to the official
+  runtime that happened to be present at first prepare. After upgrading
+  EmberProbe, preparing the integration refreshes the managed copy from the
+  old 0.9.6 build (`e5888bda…`) to the installed 0.9.8 build (`782e24ef5…`).
+- A failed swap restores the previous runtime intact. If Windows reports the
+  old copy is locked by an active official sampling/debug process, the update
+  fails with a clear message and leaves the old copy untouched. Other
+  commands reuse the existing copy and never refresh it silently.
+
 ## 0.3.0 — 2026-12-27
 
 ### Added

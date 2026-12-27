@@ -73,3 +73,23 @@
 - **目标与命令清理**：官方集成不读取、不要求也不写入手动 MCU 目标，准备时固定修复托管副本的 STM32G4 AP 配置，实际连接目标由官方 EmberProbe 自动检测。`showDiagnostics` 和 `chooseTarget` 不再注册为用户命令，诊断界面/控制项已移除，输出面板日志保留。用户命令从 12 个减至 10 个。
 - **自动化**：`npm test` 14 项通过，新增/更新覆盖：Webview 不接收历史、离线状态不泄露旧地址、活动状态模型、重载优先验证最近探针且成功后只留一条、无历史直接自动扫描、完整扫描成功后替换为当前连接、重置代次和 Webview 白名单（不再允许已移除命令）。`npm run check` 通过（14 JS files、10 commands），VSIX 为 `xr-probe-bridge-0.3.0.vsix`。
 - 未在本次验收中重新执行会改变官方设置的“准备官方集成”最终确认（仅修改了界面、前置条件和默认 STM32G4 准备逻辑，并有代码/静态检查）；探针处于离线时自动重连失败路径已实机验证，在线快速重连与成功清理路径已实机验证。
+
+## 0.4.0 官方 OpenOCD 版本感知刷新实机验收（2026-12-27）
+
+- 背景核对：0.3.0 的托管副本 `globalStorage/local-dev.xr-probe-bridge/openocd/BUILD-INFO.json` 是 2026-12-20 的旧构建，`buildId=0f2312190e6d456241efc04d9eb01c0487212e7cf5044d30e7a405e90b6d9d03`、`openocdRevision=e5888bda38f4952e2ae92f7dc5b25fc9a2d1c2b3`。官方 0.9.8 已解压的新运行时为 `buildId=42b613a5e1317f8d4766a38561629f46ba65751adc4eda569964e8d539d05e12`、`openocdRevision=782e24ef5b13175b0017570dd11424410bc8e4f5`。新 `managedRuntimeStatus()` 对实际路径返回 `updateAvailable=true, reason="build-id"`。
+- 安装 `local-dev.xr-probe-bridge@0.4.0`。VS Code 配置档案已改名为 **Keil**（旧的 `Keil_text` 名称不存在），所以本次安装目标为 `code --profile Keil --install-extension xr-probe-bridge-0.4.0.vsix`；安装后重载该窗口。旧 0.3.0 遗留的全局扩展目录未作为活动档案使用。
+- 重载后的卡片为绿色“当前在线探针”`XRobot-XRDAP-80456B56AE40 / 10.241.194.116:3241 / fw 0.6.0`，自动重连仍成功；官方集成卡不再是旧的“已准备”，而是琥珀色“官方 EmberProbe 的 OpenOCD 已更新，请重新准备官方集成以刷新托管副本”。输出日志为 `XR ProbeBridge v0.4.0 已激活`。
+- 在确认前检查系统 `Get-Process openocd`：没有运行中的 OpenOCD。点击卡片“准备官方集成”，原生确认框列出新刷新说明及“继续前请先停止官方采样/调试，否则旧托管副本可能被占用而无法刷新”。通过 UIA 点击“继续准备”后，实际日志（2026-12-27 本地）：
+
+  ```text
+  [2026-12-27T11:59:08.581Z] 检测到官方 OpenOCD 已更新（托管 0f231219… → 官方 42b613a5…）；正在刷新托管副本…
+  [2026-12-27T11:59:11.422Z] 托管 OpenOCD 已刷新：buildId=42b613a5…，OpenOCD revision=782e24ef5…
+  [2026-12-27T11:59:11.424Z] 已生成直连接口配置：…\local-dev.xr-probe-bridge\openocd\openocd\scripts\interface\xr-openocd.cfg
+  [2026-12-27T11:59:11.426Z] 已为 STM32G4 目标补上 -ap-num 0。
+  [2026-12-27T11:59:11.459Z] 官方集成设置已写入：backend=openocd, openocdPath=…\openocd\bin\openocd.exe, xrdap.spec=tcp:10.241.194.116:3241
+  ```
+
+- 刷新后磁盘核对：托管 `BUILD-INFO.json` 为 `buildId=42b613a5…`、revision `782e24ef5…`，与官方源一致；`runtimeIdentity`/`managedRuntimeStatus` 返回 `updateAvailable=false, reason="current"`。`openocd\scripts\target\stm32g4x.cfg` 的 `target create ... cortex_m ... -ap-num 0` 存在，`g4Patched=true`。`xr-openocd.cfg` 已用当前探针端点 `cmsis-dap tcp host 10.241.194.116 / port 3241` 重新生成。来源标记 `.xr-probe-bridge-origin.json` 记录官方新目录与 revision。托管父目录只列出 `openocd`，无 `.backup` 或 `.installing` 残留。托管 `openocd.exe --version` 显示新构建日期 `2026-12-24-04:43`。
+- 刷新后界面状态变绿色“已准备：官方侧栏请选 xr-openocd.cfg”，旧更新警告消失。官方源文件仍只读，未被改写。
+- 自动化：`npm test` 增至 **16 passed**，新增用例覆盖版本变化检测、被动调用不替换、显式刷新后替换并在新文件上重新应用 G4 修正与接口、成功后清理备份；模拟替换失败会恢复旧副本及旧补丁，模拟旧副本被占用返回 `XR_RUNTIME_IN_USE` 且原件不动。`npm run check` 通过（14 JavaScript files、10 commands）。
+- 说明：本次实机验证覆盖旧→新托管的实际刷新、版本/补丁/接口/状态；未在刷新后重新执行一次官方烧录或高速采样来验收新 OpenOCD 的硬件行为，也尚未重新验证官方会话占用时的真实 Windows 文件锁（该路径由模拟异常测试覆盖）。
