@@ -6,7 +6,7 @@
 
 <p align="center"><img src="media/icon.png" width="220" alt="XR ProbeBridge 图标"></p>
 
-> **开发预览版 0.4.0。** 本项目是独立的第三方项目，不是 EmberProbe 或 XRDAP-ESP 的官方发布。XR ProbeBridge 不修改已安装的官方 EmberProbe 文件，也不复用它的扩展 ID。自动 Wi‑Fi/TCP 集成链路已有实测依据，但打包后的扩展仍需完成文末列出的验收检查。
+> **开发预览版 0.4.0。** 本项目是独立的第三方项目，不是 EmberProbe 或 XRDAP-ESP 的官方发布。XR ProbeBridge 不修改已安装的官方 EmberProbe 文件，也不复用它的扩展 ID。自动 Wi‑Fi/TCP 集成链路已有实测依据，使用范围与限制请见下面的使用说明和排障。
 
 [GitHub 仓库](https://github.com/yang3322oyr/XR-ProbeBridge) · [问题反馈](https://github.com/yang3322oyr/XR-ProbeBridge/issues)
 
@@ -227,19 +227,3 @@ XR ProbeBridge 不写入 EmberProbe 的私有 `workspaceState` 或状态数据�
 
 - EmberProbe — https://github.com/BakeSheep/EmberProbe-MCU-Flash-Debug （MIT）
 - XRDAP-ESP — https://github.com/Jiu-xiao/XRDAP-ESP （Apache-2.0）
-
-## 验收状态
-
-- [X]  解析、帧编解码、模拟 Wi‑Fi 交换、mDNS 解析、AP 修正幂等性、托管运行时复制、烧录参数和激活流程的单元测试。
-- [X]  参考环境中的前置人工实验：使用官方 0.9.6 直连 OpenOCD TCP 烧录/校验目标成功；补上 AP 修正后，官方采样从 OpenOCD 回退（约 14–77 Hz）变为 XR-DAP（约 4.8–6.1 kHz）。
-- [X]  **Keil_text 实机安装与界面验收（2026-12-27）**：`local-dev.xr-probe-bridge@0.1.0` 已安装，活动栏与全部 12 个命令可见；mDNS + USB PnP 同时发现 Wi‑Fi 与 USB 两个连接；USB/Wi‑Fi 条目可切换为当前探针。
-- [X]  Wi‑Fi 查询与厂商命令 `0x86` 实机通过；配置向导能读取并预填当前 SSID，随后取消，没有改网。目标选择、保存恢复点、准备官方集成、撤销设置并再次应用、诊断输出均已实机走通。
-- [X]  官方侧栏通过托管的 OpenOCD 副本启动采样，显示 **`XR-DAP | 106.7kb/s | 5925.4Hz`**（两变量，随后正常停止）；托管 `openocd.exe` 也实测直连 TCP 并识别 Cortex‑M4、DPIDR `0x2ba01477`。
-- [X]  实机发现并修复通知阻塞命令锁的问题；重建、覆盖安装并重载后，成功通知仍显示时也能立即运行诊断。
-- [X]  **0.1.1 离线状态复验**：撤掉探针后重载 Keil_text，界面显示“尚未确认探针在线 / 在线 XR 探针 (0)”，历史地址单独折叠且标注“不计为已连接”；无探针状态下扫描后显示“未发现在线 XR 探针”，诊断确认在线 0 个，Wi‑Fi 查询被明确拒绝而不是访问旧地址。
-- [X]  **0.2.0 卡片式侧栏实机验收**：WebviewView 在 Keil_text 正常渲染；重载后显示琥珀色“尚未确认探针在线”卡；点击卡片上的“扫描 XR 探针”经 Webview 消息桥调用扩展命令并回推状态，探针在线时切换为绿色“当前在线探针”，元数据方格、在线探针卡、可用的 Wi‑Fi/维护按钮与折叠历史均正确显示。
-- [X]  **0.3.0 自动重连、历史清理与动态扫描实机验收**：探针在线时重载 Keil_text，无需点击任何按钮即自动 `DAP_Info` 重连成功，持久记录只保留当前探针；探针离线时重载，自动尝试失败后自动扫描，侧栏只显示离线提示且没有任何历史卡片；扫描时顶部出现带旋转指示器、动态秒数和红色“重置”的状态条，其余卡片变暗；成功后历史记录被清理、在线卡片恢复。详见 `VALIDATION.md`。
-- [X]  **0.4.0 官方 OpenOCD 版本感知刷新实机验收**：0.3.0 托管副本的 BUILD-INFO 为旧构建 `0f231219… / e5888bda…`，官方 0.9.8 为 `42b613a5… / 782e24ef5…`；安装 0.4.0 后侧栏立即提示托管副本过旧，取代原先的“已准备”显示。确认“准备官方集成”后实机把托管副本刷新到新 buildId/revision，重新生成指向当前 `.116` 探针的 `xr-openocd.cfg` 并重新补 `-ap-num 0`；状态由“待检查”变绿色“已准备”，无 `.backup`/`.installing` 残留。失败回滚、占用保护和被动调用不刷新由自动化测试覆盖。
-- [ ]  尚未执行会改变设备/网络的操作：Wi‑Fi 保存与清除、自己的目标烧录最终确认、探针 ESP 固件实际烧录。已确认目标烧录文件选择器和探针串口选择器能打开，均在确认前取消。
-- [ ]  独立调试适配器（计划中）；USB 自动集成/独立烧录（尚未实现为托管路径）。
-- 更细的实机验收记录见 `VALIDATION.md`。
