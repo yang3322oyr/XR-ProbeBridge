@@ -53,6 +53,14 @@ assert.ok(fs.existsSync(path.join(root, "media", "probeView.js")), "webview rend
 
 const commands = pkg.contributes.commands.map((command) => command.command);
 assert.equal(new Set(commands).size, commands.length, "command ids must be unique");
+assert.ok(!commands.includes("xrProbeBridge.showDiagnostics"), "connection diagnostics command must stay removed");
+assert.ok(!commands.includes("xrProbeBridge.chooseTarget"), "target selection must not be a user-facing integration command");
+assert.ok(!pkg.contributes.menus?.["view/title"], "the native view-title refresh action must stay removed");
+const rendererSource = fs.readFileSync(path.join(root, "media", "probeView.js"), "utf8");
+assert.ok(!rendererSource.includes("renderHistory") && !rendererSource.includes("历史/未验证地址"), "history records must not be rendered");
+assert.ok(!rendererSource.includes("xrProbeBridge.showDiagnostics"), "diagnostics tile must stay removed");
+assert.ok(!rendererSource.includes("xrProbeBridge.chooseTarget"), "official integration must not ask the user to select an MCU target");
+assert.ok(rendererSource.includes("activity-elapsed") && rendererSource.includes("reset-activity"), "dynamic scan status and reset action are required");
 const source = fs.readFileSync(path.join(root, "src", "extension.js"), "utf8");
 for (const id of commands) assert.ok(source.includes(id), `registered command missing: ${id}`);
 assert.ok(!/activationEvents[^]*?"\*"/.test(JSON.stringify(pkg)), "no '*' activation event");

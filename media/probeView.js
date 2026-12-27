@@ -4,6 +4,8 @@
   const vscode = acquireVsCodeApi();
   const app = document.getElementById("app");
   const logoUri = document.body.dataset.logo || "";
+  let currentViewModel = null;
+  let elapsedTimer = null;
 
   // Compact, original line icons. No font or remote resource is required.
   const ICONS = {
@@ -157,42 +159,6 @@
     );
   }
 
-  function renderHistory(vm) {
-    if (!vm.historyProbes.length) return "";
-    const items = vm.historyProbes
-      .map(
-        (probe) =>
-          '<div class="history-item' +
-          (probe.selected ? " last-selected" : "") +
-          '" title="' +
-          esc(probe.selected ? "上次选择的地址，但本次未确认在线" : "历史/未验证地址，不代表已连接") +
-          '"><span class="history-icon">' +
-          icon("clock") +
-          '</span><span class="history-copy"><strong>' +
-          esc(probe.name) +
-          "</strong><span>本次未发现 · " +
-          esc(probe.endpoint) +
-          "</span><small>" +
-          esc(probe.kindLabel) +
-          (probe.lastSeenText ? " · 上次在线 " + esc(probe.lastSeenText) : " · 尚无在线记录") +
-          (probe.selected ? " · 上次选择" : "") +
-          "</small></span></div>"
-      )
-      .join("");
-    return (
-      '<details class="panel history"><summary><span class="history-title">' +
-      icon("history") +
-      "<span>历史/未验证地址</span><span class=\"count\">" +
-      vm.counts.history +
-      '</span></span><span class="history-chevron">' +
-      icon("chevron") +
-      '</span><span class="history-subtitle">不计为已连接 · 本次扫描未发现</span></summary>' +
-      '<div class="history-list">' +
-      items +
-      '</div><p class="history-note">可能未上电或未连接、Wi‑Fi 地址变化、USB 已拔出，或探针正被其它程序占用。确认连接后重新扫描即可恢复为在线。</p></details>'
-    );
-  }
-
   function renderIntegration(vm) {
     const integration = vm.integration;
     const ok = integration.level === "ok";
@@ -221,11 +187,8 @@
       "<span>" +
       esc(integration.summary) +
       "</span></div>" +
+      '<div class="auto-target-note">MCU 目标由官方 EmberProbe 自动检测，无需在此选择。</div>' +
       button("xrProbeBridge.prepareOfficial", "准备官方集成", "gear", "primary wide", !vm.canPrepareOfficial, prepareReason) +
-      '<div class="grid two">' +
-      tile("xrProbeBridge.chooseTarget", "cpu", "MCU 目标", "选择 OpenOCD target") +
-      tile("xrProbeBridge.showDiagnostics", "pulse", "连接诊断", "输出设置与探测状态") +
-      "</div>" +
       button("xrProbeBridge.restoreOfficial", "撤销官方集成设置", "undo", "small wide", false, "恢复准备前的三个公开设置") +
       "</section>"
     );
@@ -255,17 +218,42 @@
     );
   }
 
+  function renderActivity(activity) {
+    if (!activity) return "";
+    return (
+      '<div class="scan-activity" role="status" aria-live="polite">' +
+      '<span class="spinner" aria-hidden="true"></span>' +
+      '<span class="activity-text">' +
+      esc(activity.message) +
+      '</span><span class="activity-elapsed">0s</span>' +
+      '<button type="button" class="activity-reset" data-action="reset-activity" title="取消当前扫描并恢复操作">重置</button>' +
+      "</div>"
+    );
+  }
+
+  function updateElapsed() {
+    if (!currentViewModel || !currentViewModel.activity) {
+      if (elapsedTimer) {
+        clearInterval(elapsedTimer);
+        elapsedTimer = null;
+      }
+      return;
+    }
+    const label = app.querySelector(".activity-elapsed");
+    if (label) {
+      const seconds = Math.max(0, Math.floor((Date.now() - currentViewModel.activity.startedAt) / 1000));
+      label.textContent = seconds + "s";
+    }
+  }
+
   function render(vm) {
-    const wasHistoryOpen = Boolean(app.querySelector("details.history[open]"));
-    app.innerHTML =
-      '<div class="topline"><div class="brand">' +
-      (logoUri ? '<img src="' + esc(logoUri) + '" alt="">' : "") +
-      '<span class="brand-name">XR ProbeBridge</span>' +
-      (vm.version ? '<span class="version">v' + esc(vm.version) + "</span>" : "") +
-      "</div>" +
-      '<button type="button" class="icon-btn" data-command="xrProbeBridge.scanProbes" aria-label="扫描 XR 探针" title="扫描 XR 探针（mDNS + USB）">' +
-      icon("scan") +
-      "</button></div>" +
+    currentViewModel = vm;
+    if (vm.activity && !elapsedTimer) elapsedTimer = setInterval(updateElapsed, 250);
+    if (!vm.activity && elapsedTimer) {
+      clearInterval(elapsedTimer);
+      elapsedTimer = null;
+    }
+    const body =
       renderStatus(vm.status) +
       button("xrProbeBridge.scanProbes", "扫描 XR 探针", "scan", "primary wide") +
       '<div class="grid two">' +
@@ -273,17 +261,32 @@
       button("xrProbeBridge.selectProbe", "选择探针", "pointer", "small", !vm.canSelect, vm.canSelect ? "从在线探针中选择当前探针" : "当前没有在线探针可选") +
       "</div>" +
       renderOnline(vm) +
-      renderHistory(vm) +
       renderIntegration(vm) +
       renderMaintenance(vm) +
       '<div class="footer">独立第三方扩展 · MIT · 在线状态仅在本次会话有效</div>';
-    if (wasHistoryOpen) {
-      const details = app.querySelector("details.history");
-      if (details) details.open = true;
-    }
+    app.innerHTML =
+      '<div class="topline"><div class="brand">' +
+      (logoUri ? '<img src="' + esc(logoUri) + '" alt="">' : "") +
+      '<span class="brand-name">XR ProbeBridge</span>' +
+      (vm.version ? '<span class="version">v' + esc(vm.version) + "</span>" : "") +
+      "</div></div>" +
+      renderActivity(vm.activity) +
+      '<div class="content' +
+      (vm.activity ? " is-busy" : "") +
+      '"' +
+      (vm.activity ? ' inert aria-disabled="true"' : "") +
+      ">" +
+      body +
+      "</div>";
+    updateElapsed();
   }
 
   app.addEventListener("click", (event) => {
+    const resetButton = event.target.closest('button[data-action="reset-activity"]');
+    if (resetButton) {
+      vscode.postMessage({ type: "reset-activity" });
+      return;
+    }
     const target = event.target.closest("button[data-command]");
     if (!target || target.disabled) return;
     const command = target.dataset.command;

@@ -2,7 +2,7 @@
   "name": "xr-probe-bridge",
   "displayName": "XR ProbeBridge",
   "description": "An independent VS Code companion for XR-DAP probes, providing device discovery, Wi-Fi configuration, firmware management, OpenOCD integration and debugging diagnostics.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "local-dev",
   "license": "MIT",
   "repository": {
@@ -72,11 +72,6 @@
         "category": "XR ProbeBridge"
       },
       {
-        "command": "xrProbeBridge.chooseTarget",
-        "title": "选择 OpenOCD MCU 目标",
-        "category": "XR ProbeBridge"
-      },
-      {
         "command": "xrProbeBridge.prepareOfficial",
         "title": "准备官方 EmberProbe 集成",
         "category": "XR ProbeBridge"
@@ -110,22 +105,8 @@
         "command": "xrProbeBridge.flashProbeFirmware",
         "title": "升级 XR 探针 ESP 固件",
         "category": "XR ProbeBridge"
-      },
-      {
-        "command": "xrProbeBridge.showDiagnostics",
-        "title": "显示 XR ProbeBridge 诊断",
-        "category": "XR ProbeBridge"
       }
     ],
-    "menus": {
-      "view/title": [
-        {
-          "command": "xrProbeBridge.scanProbes",
-          "when": "view == xrProbeBridge.main",
-          "group": "navigation"
-        }
-      ]
-    },
     "configuration": {
       "title": "XR ProbeBridge",
       "properties": {

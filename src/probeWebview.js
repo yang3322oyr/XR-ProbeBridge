@@ -8,25 +8,24 @@ const ALLOWED_COMMANDS = new Set([
   "xrProbeBridge.scanProbes",
   "xrProbeBridge.addProbe",
   "xrProbeBridge.selectProbe",
-  "xrProbeBridge.chooseTarget",
   "xrProbeBridge.prepareOfficial",
   "xrProbeBridge.restoreOfficial",
   "xrProbeBridge.wifiStatus",
   "xrProbeBridge.wifiConfigure",
   "xrProbeBridge.wifiClear",
   "xrProbeBridge.flashTarget",
-  "xrProbeBridge.flashProbeFirmware",
-  "xrProbeBridge.showDiagnostics"
+  "xrProbeBridge.flashProbeFirmware"
 ]);
 
 class ProbeWebviewProvider {
   /**
-   * @param {{getState: () => object, extensionUri: import('vscode').Uri, executeCommand: (id: string, args?: any[]) => Thenable<any>}} options
+   * @param {{getState: () => object, extensionUri: import('vscode').Uri, executeCommand: (id: string, args?: any[]) => Thenable<any>, resetActivity?: () => void}} options
    */
-  constructor({ getState, extensionUri, executeCommand }) {
+  constructor({ getState, extensionUri, executeCommand, resetActivity }) {
     this._getState = getState;
     this._extensionUri = extensionUri;
     this._executeCommand = executeCommand;
+    this._resetActivity = resetActivity;
     this._view = undefined;
     this._viewDisposables = [];
   }
@@ -60,6 +59,10 @@ class ProbeWebviewProvider {
     if (!message || typeof message !== "object") return;
     if (message.type === "ready") {
       this.refresh();
+      return;
+    }
+    if (message.type === "reset-activity") {
+      this._resetActivity?.();
       return;
     }
     if (message.type !== "command" || !ALLOWED_COMMANDS.has(message.command)) return;

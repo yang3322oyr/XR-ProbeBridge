@@ -70,6 +70,102 @@ button {
   padding: 16px 6px;
 }
 
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  transition: opacity 120ms ease, filter 120ms ease;
+}
+
+.content.is-busy {
+  opacity: 0.36;
+  filter: saturate(0.45);
+  pointer-events: none;
+  user-select: none;
+}
+
+.scan-activity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 43px;
+  padding: 8px 8px 8px 9px;
+  border: 1px solid var(--vscode-focusBorder, #3794ff);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--vscode-focusBorder, #3794ff) 9%, var(--surface));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vscode-focusBorder, #3794ff) 14%, transparent);
+}
+
+.spinner {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  border: 2px solid color-mix(in srgb, var(--text) 24%, transparent);
+  border-top-color: var(--vscode-focusBorder, #3794ff);
+  border-radius: 50%;
+  animation: xr-spin 850ms linear infinite;
+}
+
+@keyframes xr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.activity-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1.4;
+}
+
+.activity-elapsed {
+  flex: none;
+  min-width: 20px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.2;
+  text-align: right;
+}
+
+.activity-reset {
+  flex: none;
+  padding: 4px 7px;
+  border: 1px solid rgba(255, 165, 165, 0.24);
+  border-radius: 5px;
+  background: #a13737;
+  color: #fff5f5;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.activity-reset:hover {
+  background: #b74242;
+}
+
+.activity-reset:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder, #4daafc);
+  outline-offset: 1px;
+}
+
+.auto-target-note {
+  padding: 0 1px;
+  color: var(--muted);
+  font-size: 9.8px;
+  line-height: 1.45;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}
+
 .topline {
   display: flex;
   align-items: center;

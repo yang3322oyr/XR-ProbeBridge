@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.3.0 — 2026-12-27
+
+### Added
+
+- Automatically try the most recently confirmed probe once when the window
+  reloads: Wi‑Fi/TCP uses a read-only `DAP_Info` exchange and USB is matched
+  against the current PnP inventory. With no stored probe, or when the quick
+  attempt fails, the extension automatically runs a full mDNS + USB scan.
+- Dynamic scan/connection status in the card sidebar: spinner, descriptive
+  text, elapsed seconds, and a red Reset button. While active, existing cards
+  and controls are dimmed and made inert so scan cannot be triggered twice.
+  Reset invalidates the in-flight generation and ignores late results.
+
+### Changed
+
+- A successful connection or scan permanently removes all other historical
+  records. Only the currently identified connection(s) are retained as the
+  fast-reconnect target for the next reload.
+- The webview receives only confirmed online probes. The whole historical
+  address section is gone; offline state no longer displays old serials,
+  endpoints or saved history.
+- Official EmberProbe integration no longer asks for or depends on an MCU
+  target. The official extension auto-detects it; XR ProbeBridge always
+  prepares the verified STM32G4 AP correction in its managed copy.
+
+### Removed
+
+- Both refresh-only scan icons (native view-title action and webview header).
+- The “MCU 目标” and “连接诊断” controls, the target-selection command, and
+  the diagnostics command.
+
 ## 0.2.0 — 2026-12-27
 
 ### Changed

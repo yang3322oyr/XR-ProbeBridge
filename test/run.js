@@ -336,24 +336,44 @@ test("discovery: remembered addresses stay offline until a live scan returns the
   assert.equal(sanitizeProbe(merged[0]).lastSeen, "2026-12-27T07:10:00.000Z");
 });
 
-test("view model: offline selection is distinct from other probes found online", () => {
+test("view model: hides history and emits only confirmed online probes and activity", () => {
   const old = { kind: "wifi", endpoint: "10.0.0.8:3241", serial: "OLD", online: false };
   const live = { kind: "wifi", endpoint: "10.0.0.9:3241", serial: "NEW", chip: "esp32s3", fw: "0.7.0", online: true };
   const mixed = buildViewModel(
     { selected: old, probes: [old, live], hasScanned: true, integration: { level: "warning", summary: "未集成" } },
-    "0.2.0"
+    "0.3.0"
   );
-  assert.equal(mixed.status.tone, "history");
-  assert.equal(mixed.status.heading, "当前选择未在线");
-  assert.match(mixed.status.hint, /本次扫描确认 1 个探针在线/);
+  assert.equal(mixed.status.heading, "检测到 1 个在线探针");
   assert.equal(mixed.counts.online, 1);
+  assert.equal(mixed.historyProbes, undefined, "history records must not be sent to the webview");
+  assert.ok(!JSON.stringify(mixed).includes("OLD"), "an offline address must not appear in the UI model");
   const noSelection = buildViewModel(
     { selected: null, probes: [live], hasScanned: true, integration: { level: "info", summary: "未准备" } },
-    "0.2.0"
+    "0.3.0"
   );
   assert.equal(noSelection.status.heading, "检测到 1 个在线探针");
   assert.match(noSelection.status.primary, /从下方在线列表选择/);
   assert.equal(noSelection.canSelect, true);
+  const offline = buildViewModel(
+    { selected: old, probes: [old], hasScanned: true, integration: { level: "warning", summary: "未集成" } },
+    "0.3.0"
+  );
+  assert.equal(offline.status.heading, "未发现在线 XR 探针");
+  assert.ok(!JSON.stringify(offline).includes("OLD"), "offline status must not show the old serial");
+  assert.ok(!JSON.stringify(offline).includes("10.0.0.8"), "offline status must not show the old endpoint");
+  const active = buildViewModel(
+    {
+      selected: live,
+      probes: [live],
+      hasScanned: true,
+      activity: { kind: "scanning", message: "正在扫描 USB 和局域网 XR 探针…", startedAt: 123456 },
+      integration: { level: "ok", summary: "已准备" }
+    },
+    "0.3.0"
+  );
+  assert.equal(active.activity.kind, "scanning");
+  assert.match(active.activity.message, /正在扫描/);
+  assert.equal(active.activity.startedAt, 123456);
 });
 
 test("extension: activation registers commands and webview without touching any hardware", async () => {
@@ -403,6 +423,7 @@ test("extension: activation registers commands and webview without touching any 
     version: "1.85.0",
     window: {
       createOutputChannel: () => ({ appendLine: (line) => outputLines.push(line), append() {}, show() {}, dispose() {} }),
+      withProgress: async (_options, task) => task(),
       registerWebviewViewProvider: (id, provider) => {
         registeredWebviewProviders.push({ id, provider });
         return { dispose() {} };
@@ -439,7 +460,7 @@ test("extension: activation registers commands and webview without touching any 
     const backing = new Map();
     const context = {
       subscriptions: [],
-      extension: { packageJSON: { version: "0.2.0" } },
+      extension: { packageJSON: { version: "0.3.0" } },
       extensionUri: new FakeUri(path.join(__dirname, "..")),
       globalStorageUri: { fsPath: path.join(os.tmpdir(), "xr-probe-bridge-unused-storage") },
       workspaceState: {
@@ -447,19 +468,21 @@ test("extension: activation registers commands and webview without touching any 
         update: async (key, value) => backing.set(key, value)
       }
     };
-    const bridge = extension.activate(context);
-    assert.equal(commandIds.length, 12);
+    const bridge = extension.activate(context, { autoConnect: false });
+    assert.equal(commandIds.length, 10);
     assert.ok(commandIds.includes("xrProbeBridge.prepareOfficial"));
+    assert.ok(!commandIds.includes("xrProbeBridge.showDiagnostics"), "connection diagnostics command must be removed");
+    assert.ok(!commandIds.includes("xrProbeBridge.chooseTarget"), "target selection command must be removed from the official integration UI");
     assert.deepEqual(registeredWebviewProviders.map((entry) => entry.id), ["xrProbeBridge.main"]);
     assert.equal(registeredWebviewProviders[0].provider, bridge.provider);
     assert.equal(bridge.uiState().selected, null);
     assert.equal(bridge.uiState().probes.length, 0);
     assert.ok(outputLines.some((line) => line.includes("已激活")));
-    let viewModel = buildViewModel(bridge.uiState(), "0.2.0");
+    assert.equal(bridge.uiState().activity, null);
+    let viewModel = buildViewModel(bridge.uiState(), "0.3.0");
     assert.equal(viewModel.status.tone, "idle");
-    assert.equal(viewModel.status.heading, "尚未选择 XR 探针");
+    assert.equal(viewModel.status.heading, "尚未确认探针在线");
     assert.equal(viewModel.counts.online, 0);
-    assert.equal(viewModel.counts.history, 0);
     assert.equal(viewModel.canPrepareOfficial, false);
     // Saved selection/addresses from an earlier session are history, not proof
     // that a probe is connected after activation or after a failed scan.
@@ -478,18 +501,17 @@ test("extension: activation registers commands and webview without touching any 
     assert.equal(ui.hasScanned, false);
     assert.equal(ui.selected.online, false);
     assert.equal(ui.probes[0].online, false);
-    viewModel = buildViewModel(ui, "0.2.0");
+    viewModel = buildViewModel(ui, "0.3.0");
     assert.equal(viewModel.status.tone, "history");
     assert.equal(viewModel.status.heading, "尚未确认探针在线");
-    assert.match(viewModel.status.primary, /上次选择/);
+    assert.ok(!JSON.stringify(viewModel).includes("OLD"), "offline history must not be displayed");
     assert.equal(viewModel.counts.online, 0);
-    assert.equal(viewModel.counts.history, 1);
-    assert.equal(viewModel.historyProbes[0].selected, true);
+    assert.equal(viewModel.historyProbes, undefined);
     assert.equal(viewModel.canAccessWifi, false);
     assert.equal(viewModel.canPrepareOfficial, false);
     assert.throws(() => bridge._requireSelection(), /确认在线/);
     bridge._lastScanAt = "2026-12-27T07:10:00.000Z";
-    viewModel = buildViewModel(bridge.uiState(), "0.2.0");
+    viewModel = buildViewModel(bridge.uiState(), "0.3.0");
     assert.equal(viewModel.status.heading, "未发现在线 XR 探针");
     assert.equal(viewModel.counts.online, 0);
     // Only a successful scan in this session may mark an endpoint online.
@@ -497,11 +519,10 @@ test("extension: activation registers commands and webview without touching any 
     ui = bridge.uiState();
     assert.equal(ui.selected.online, true);
     assert.equal(ui.probes[0].online, true);
-    viewModel = buildViewModel(ui, "0.2.0");
+    viewModel = buildViewModel(ui, "0.3.0");
     assert.equal(viewModel.status.tone, "online");
     assert.equal(viewModel.status.heading, "当前在线探针");
     assert.equal(viewModel.counts.online, 1);
-    assert.equal(viewModel.counts.history, 0);
     assert.equal(viewModel.onlineProbes[0].selected, true);
     assert.equal(viewModel.canAccessWifi, true);
     assert.equal(viewModel.canPrepareOfficial, true);
@@ -548,23 +569,112 @@ test("extension: activation registers commands and webview without touching any 
     await new Promise((resolve) => setImmediate(resolve));
     let latestState = postedMessages.filter((message) => message.type === "state").pop();
     assert.equal(latestState.viewModel.counts.online, 0);
-    assert.equal(latestState.viewModel.counts.history, 1);
+    assert.equal(latestState.viewModel.historyProbes, undefined);
     onWebviewMessage({ type: "ready" });
     onWebviewMessage({ type: "command", command: "evil.command" });
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(executedCommands.length, 0, "unrecognized webview commands must be ignored");
     onWebviewMessage({ type: "command", command: "xrProbeBridge.showDiagnostics" });
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(executedCommands[0], ["xrProbeBridge.showDiagnostics"]);
+    assert.equal(executedCommands.length, 0, "removed diagnostics command must not be callable from the webview");
     onWebviewMessage({ type: "command", command: "xrProbeBridge.selectProbe", endpoint: "10.0.0.9:3241" });
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(executedCommands.length, 1, "stale history endpoint must not reach selectProbe");
+    assert.equal(executedCommands.length, 0, "stale history endpoint must not reach selectProbe");
     bridge._liveProbeKeys = new Set(["10.0.0.9:3241"]);
     onWebviewMessage({ type: "command", command: "xrProbeBridge.selectProbe", endpoint: "10.0.0.9:3241" });
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(executedCommands.length, 2);
-    assert.equal(executedCommands[1][0], "xrProbeBridge.selectProbe");
-    assert.equal(executedCommands[1][1].endpoint, "10.0.0.9:3241");
+    assert.equal(executedCommands.length, 1);
+    assert.equal(executedCommands[0][0], "xrProbeBridge.selectProbe");
+    assert.equal(executedCommands[0][1].endpoint, "10.0.0.9:3241");
+    // The red reset button invalidates the in-flight scan generation and makes
+    // controls usable again; late scan results from the old generation are ignored.
+    bridge._activity = { kind: "scanning", message: "正在扫描…", startedAt: Date.now() };
+    bridge.busy = true;
+    const tokenBeforeReset = bridge._operationToken;
+    const epochBeforeReset = bridge._scanEpoch;
+    onWebviewMessage({ type: "reset-activity" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(bridge._activity, null);
+    assert.equal(bridge.busy, false);
+    assert.equal(bridge._operationToken, tokenBeforeReset + 1);
+    assert.equal(bridge._scanEpoch, epochBeforeReset + 1);
+    assert.ok(outputLines.some((line) => line.includes("旧扫描结果将被忽略")));
+    // Reload fast path: verify the last probe once, keep only that verified
+    // connection, and delete all older records.
+    const older = { kind: "wifi", endpoint: "10.0.0.3:3241", serial: "OLDER", lastSeen: "2026-12-27T05:00:00.000Z" };
+    const recent = { kind: "wifi", endpoint: "10.0.0.5:3241", serial: "RECENT", host: "10.0.0.5", port: 3241, lastSeen: "2026-12-27T06:00:00.000Z" };
+    backing.set("xrProbeBridge.knownProbes", [older, recent]);
+    backing.set("xrProbeBridge.selectedProbe", recent);
+    bridge._liveProbeKeys = new Set();
+    bridge._lastScanAt = null;
+    bridge._activity = null;
+    bridge.busy = false;
+    bridge._autoConnect = true;
+    let verifyCalls = 0;
+    bridge._verifyLastProbe = async (probe) => {
+      verifyCalls += 1;
+      assert.equal(probe.endpoint, recent.endpoint);
+      return sanitizeProbe({ ...probe, lastSeen: "2026-12-27T08:00:00.000Z" });
+    };
+    await bridge._autoConnectOnActivation();
+    assert.equal(verifyCalls, 1, "reload must try the most recent probe exactly once");
+    assert.equal(backing.get("xrProbeBridge.knownProbes").length, 1);
+    assert.equal(backing.get("xrProbeBridge.knownProbes")[0].endpoint, recent.endpoint);
+    assert.equal(backing.get("xrProbeBridge.selectedProbe").endpoint, recent.endpoint);
+    assert.equal(bridge.uiState().selected.online, true);
+    assert.equal(bridge.uiState().activity, null);
+    assert.equal(bridge.busy, false);
+    assert.ok(outputLines.some((line) => line.includes("自动连接成功") && line.includes("已清理其它历史记录")));
+    // Successful full scan with a live result replaces the stored history with
+    // only the currently identified connection(s).
+    const fresh = {
+      kind: "wifi",
+      name: "10.0.0.6",
+      host: "10.0.0.6",
+      port: 3241,
+      endpoint: "10.0.0.6:3241",
+      serial: "FRESH",
+      chip: "esp32s3",
+      fw: "0.7.0"
+    };
+    backing.set("xrProbeBridge.knownProbes", [older, recent]);
+    backing.set("xrProbeBridge.selectedProbe", older);
+    bridge._liveProbeKeys = new Set();
+    bridge._lastScanAt = null;
+    bridge._activity = null;
+    bridge.busy = false;
+    bridge._discover = async () => [{ ...fresh }];
+    assert.equal(await bridge.scanProbes(), true);
+    assert.equal(backing.get("xrProbeBridge.knownProbes").length, 1);
+    assert.equal(backing.get("xrProbeBridge.knownProbes")[0].endpoint, fresh.endpoint);
+    assert.ok(backing.get("xrProbeBridge.knownProbes")[0].lastSeen);
+    assert.equal(backing.get("xrProbeBridge.selectedProbe").endpoint, fresh.endpoint);
+    assert.equal(bridge.uiState().probes.length, 1);
+    assert.equal(bridge.uiState().selected.online, true);
+    assert.equal(bridge.uiState().activity, null);
+    assert.ok(outputLines.some((line) => line.includes("扫描成功") && line.includes("仅保留当前识别的 1 个连接")));
+    // With no stored history, activation skips the fast path and goes straight
+    // to the full discovery scan.
+    backing.set("xrProbeBridge.knownProbes", []);
+    backing.set("xrProbeBridge.selectedProbe", undefined);
+    bridge._liveProbeKeys = new Set();
+    bridge._lastScanAt = null;
+    bridge._activity = null;
+    bridge.busy = false;
+    let fallbackOptions = null;
+    const realScan = bridge.scanProbes;
+    bridge.scanProbes = async (options) => {
+      fallbackOptions = options;
+      return false;
+    };
+    bridge._verifyLastProbe = async () => {
+      throw new Error("must not try a historical probe when none exists");
+    };
+    await bridge._autoConnectOnActivation();
+    assert.equal(fallbackOptions.automatic, true);
+    assert.equal(typeof fallbackOptions.epoch, "number");
+    assert.ok(outputLines.some((line) => line.includes("没有上次探针记录，开始自动扫描")));
+    bridge.scanProbes = realScan;
     for (const disposable of context.subscriptions) disposable?.dispose?.();
   } finally {
     Module._load = originalLoad;
