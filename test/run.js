@@ -31,12 +31,14 @@ const {
   installManagedRuntime,
   managedRuntimeStatus,
   prepareManagedFiles,
+  prepareManagedTarget,
   renderXrInterface,
   runtimeIdentity,
   safeTargetFile,
   supportsKnownApPatch
 } = require("../src/core/openocd");
 const { buildEsptoolFlashArgs } = require("../src/core/esptool");
+const { XrProbeUsbWifi, XrUsbWifiError, exchangeUsbVendor } = require("../src/core/usbWifi");
 
 const tests = [];
 function test(name, fn) {
@@ -189,6 +191,65 @@ test("mDNS: parse a synthetic _xrdap._tcp.local answer", () => {
   assert.equal(probes[0].fw, "0.7.0");
 });
 
+test("USB Wi-Fi: native CMSIS-DAP vendor framing and secret-safe replies", async () => {
+  // Actual bulk response from an XR-DAP-S3 connected via native USB WinUSB:
+  // started, not connected, SSID WUST_HERO_HRJ, no saved erase/reset source 5.
+  const actualReply = Buffer.from("86000100000000000D575553545F4845524F5F48524A0005", "hex");
+  const sent = [];
+  const client = new XrProbeUsbWifi({
+    serial: "XROBOT-XRDAP-TEST",
+    exchangeImpl: async (serial, payload) => {
+      assert.equal(serial, "XROBOT-XRDAP-TEST");
+      sent.push(Buffer.from(payload));
+      if (payload.length === 2 && payload[0] === 0x86 && payload[1] === 0) return actualReply;
+      if (payload[0] === 0x86 && (payload[1] === 1 || payload[1] === 2)) return Buffer.from([0x86, 0]);
+      throw new Error("unexpected USB vendor command");
+    }
+  });
+  const pending = await client.wifiQuery();
+  assert.deepEqual(pending, {
+    started: true,
+    connected: false,
+    nvsRepaired: false,
+    ip: "",
+    rssi: null,
+    ssid: "WUST_HERO_HRJ",
+    clearReason: 0,
+    resetReason: 5
+  });
+  assert.deepEqual([...sent[0]], [0x86, 0]);
+  await client.wifiSave("Lab WiFi", "supersecret");
+  assert.deepEqual(sent[1], buildWifiSaveRequest("Lab WiFi", "supersecret"));
+  await client.wifiClear();
+  assert.deepEqual([...sent[2]], [0x86, 2, 0xa5]);
+  assert.throws(() => buildWifiSaveRequest("Lab", "short"), /8–63 字节/);
+  const failing = new XrProbeUsbWifi({ serial: "XROBOT-XRDAP-TEST", exchangeImpl: async () => Buffer.from([0x86, 1]) });
+  await assert.rejects(
+    () => failing.wifiSave("Lab", "supersecret"),
+    (error) => error.code === "XR_WIFI_STATUS" && !error.message.includes("supersecret") && /状态码/.test(error.message)
+  );
+  const connected = Buffer.alloc(15);
+  connected[0] = 0x86;
+  connected[1] = 0;
+  connected[2] = 3;
+  connected.set([10, 1, 2, 3], 3);
+  connected[7] = 214; // int8 -42 dBm
+  connected[8] = 4;
+  connected.write("XRD1", 9, "utf8");
+  connected[13] = 1;
+  connected[14] = 2;
+  const online = await new XrProbeUsbWifi({ serial: "XROBOT-XRDAP-TEST", exchangeImpl: async () => connected }).wifiQuery();
+  assert.equal(online.started, true);
+  assert.equal(online.connected, true);
+  assert.equal(online.ip, "10.1.2.3");
+  assert.equal(online.rssi, -42);
+  assert.equal(online.ssid, "XRD1");
+  await assert.rejects(
+    () => exchangeUsbVendor("bad serial; shutdown", Buffer.from([0x86, 0])),
+    (error) => error instanceof XrUsbWifiError && error.code === "XR_USB_SERIAL_INVALID"
+  );
+});
+
 test("OpenOCD: interface config is direct TCP and has no localhost bridge", () => {
   const text = renderXrInterface("10.241.194.52", 3241);
   assert.ok(text.includes("cmsis-dap tcp host 10.241.194.52"));
@@ -219,6 +280,21 @@ test("OpenOCD: one-shot flash args and path validation", () => {
   assert.equal(args[args.indexOf("-c") + 1], `program {${firmware.replace(/\\/g, "/")}} verify reset exit`);
   assert.ok(args.includes("interface/xr-openocd.cfg"));
   assert.ok(args.includes("target/stm32g4x.cfg"));
+  assert.ok(!args.includes("adapter serial") && !args.some((arg) => /^adapter serial /.test(arg)));
+  const usbArgs = buildFlashArgs({
+    scriptsRoot: "C:/managed/openocd/scripts",
+    interfaceFile: "cmsis-dap.cfg",
+    targetFile: "stm32g4x.cfg",
+    firmware,
+    serial: "XROBOT-XRDAP-1CDBD48329EC"
+  });
+  assert.ok(usbArgs.includes("interface/cmsis-dap.cfg"));
+  assert.ok(!usbArgs.includes("interface/xr-openocd.cfg"));
+  assert.equal(usbArgs[usbArgs.indexOf("-c") + 1], "adapter serial XROBOT-XRDAP-1CDBD48329EC");
+  assert.ok(usbArgs.indexOf("interface/cmsis-dap.cfg") < usbArgs.indexOf("adapter serial XROBOT-XRDAP-1CDBD48329EC"));
+  assert.ok(usbArgs.indexOf("adapter serial XROBOT-XRDAP-1CDBD48329EC") < usbArgs.indexOf("target/stm32g4x.cfg"));
+  assert.equal(usbArgs[usbArgs.length - 1], `program {${firmware.replace(/\\/g, "/")}} verify reset exit`);
+  assert.throws(() => buildFlashArgs({ scriptsRoot: "x", interfaceFile: "cmsis-dap.cfg", targetFile: "stm32g4x.cfg", firmware, serial: "bad; shutdown" }), /序列号/);
   assert.throws(() => buildFlashArgs({ scriptsRoot: "x", interfaceFile: "xr-openocd.cfg", targetFile: "stm32g4x.cfg", firmware: "relative.elf" }), /绝对路径/);
   assert.throws(() => buildFlashArgs({ scriptsRoot: "x", interfaceFile: "xr-openocd.cfg", targetFile: "../evil.cfg", firmware }), /目标配置/);
   assert.throws(() => buildFlashArgs({ scriptsRoot: "x", interfaceFile: "xr-openocd.cfg", targetFile: "stm32g4x.cfg", firmware: path.resolve("/tmp/x{y}.elf") }), /不支持的字符/);
@@ -316,8 +392,13 @@ test("OpenOCD: managed runtime refreshes when official BUILD-INFO changes and re
     assert.match(refreshedG4, /official build new/);
     assert.doesNotMatch(refreshedG4, /-ap-num/);
     await assert.rejects(fsp.access(path.join(managed, "openocd", "scripts", "interface", "xr-openocd.cfg")));
+    const targetOnly = await prepareManagedTarget(refreshed, { targetFile: "stm32g4x.cfg" });
+    assert.equal(targetOnly.apPatch.applied, true);
+    assert.equal(targetOnly.apPatch.alreadyPresent, false);
+    await assert.rejects(fsp.access(path.join(managed, "openocd", "scripts", "interface", "xr-openocd.cfg")), "USB target preparation must not create the TCP interface");
     const preparedAgain = await prepareManagedFiles(refreshed, { host: "10.0.0.51", port: 3241, targetFile: "stm32g4x.cfg" });
-    assert.equal(preparedAgain.apPatch.applied, true);
+    assert.equal(preparedAgain.apPatch.alreadyPresent, true);
+    assert.equal(preparedAgain.apPatch.applied, false);
     const patchedG4 = await fsp.readFile(path.join(managed, "openocd", "scripts", "target", "stm32g4x.cfg"), "utf8");
     assert.match(patchedG4, /official build new/);
     assert.equal(patchedG4.match(/-ap-num 0/g).length, 1);
@@ -472,7 +553,7 @@ test("view model: hides history and emits only confirmed online probes and activ
   const live = { kind: "wifi", endpoint: "10.0.0.9:3241", serial: "NEW", chip: "esp32s3", fw: "0.7.0", online: true };
   const mixed = buildViewModel(
     { selected: old, probes: [old, live], hasScanned: true, integration: { level: "warning", summary: "未集成" } },
-    "0.4.0"
+    "0.5.0"
   );
   assert.equal(mixed.status.heading, "检测到 1 个在线探针");
   assert.equal(mixed.counts.online, 1);
@@ -480,14 +561,14 @@ test("view model: hides history and emits only confirmed online probes and activ
   assert.ok(!JSON.stringify(mixed).includes("OLD"), "an offline address must not appear in the UI model");
   const noSelection = buildViewModel(
     { selected: null, probes: [live], hasScanned: true, integration: { level: "info", summary: "未准备" } },
-    "0.4.0"
+    "0.5.0"
   );
   assert.equal(noSelection.status.heading, "检测到 1 个在线探针");
   assert.match(noSelection.status.primary, /从下方在线列表选择/);
   assert.equal(noSelection.canSelect, true);
   const offline = buildViewModel(
     { selected: old, probes: [old], hasScanned: true, integration: { level: "warning", summary: "未集成" } },
-    "0.4.0"
+    "0.5.0"
   );
   assert.equal(offline.status.heading, "未发现在线 XR 探针");
   assert.ok(!JSON.stringify(offline).includes("OLD"), "offline status must not show the old serial");
@@ -500,11 +581,26 @@ test("view model: hides history and emits only confirmed online probes and activ
       activity: { kind: "scanning", message: "正在扫描 USB 和局域网 XR 探针…", startedAt: 123456 },
       integration: { level: "ok", summary: "已准备" }
     },
-    "0.4.0"
+    "0.5.0"
   );
   assert.equal(active.activity.kind, "scanning");
   assert.match(active.activity.message, /正在扫描/);
   assert.equal(active.activity.startedAt, 123456);
+  assert.equal(active.canAccessWifi, false, "Wi-Fi setup is only available over USB");
+  assert.equal(active.canFlashTarget, true, "Wi-Fi/TCP probes can still flash the target");
+  assert.equal(active.canPrepareOfficial, true);
+  const usb = { kind: "usb", endpoint: "usb", serial: "XROBOT-XRDAP-USB1", online: true };
+  const fromUsb = buildViewModel(
+    { selected: usb, probes: [usb, live], hasScanned: true, integration: { level: "info", summary: "USB：当前在线；自动准备待验证" } },
+    "0.5.0"
+  );
+  assert.equal(fromUsb.status.tone, "online");
+  assert.equal(fromUsb.canAccessWifi, true, "USB consoles must enable Wi-Fi query/configure/clear");
+  assert.equal(fromUsb.canFlashTarget, true, "USB CMSIS-DAP must enable target flashing");
+  assert.equal(fromUsb.canPrepareOfficial, false, "official integration remains Wi-Fi/TCP-only");
+  assert.equal(fromUsb.counts.online, 2);
+  assert.equal(offline.canFlashTarget, false);
+  assert.equal(offline.canAccessWifi, false);
 });
 
 test("extension: activation registers commands and webview without touching any hardware", async () => {
@@ -591,7 +687,7 @@ test("extension: activation registers commands and webview without touching any 
     const backing = new Map();
     const context = {
       subscriptions: [],
-      extension: { packageJSON: { version: "0.4.0" } },
+      extension: { packageJSON: { version: "0.5.0" } },
       extensionUri: new FakeUri(path.join(__dirname, "..")),
       globalStorageUri: { fsPath: path.join(os.tmpdir(), "xr-probe-bridge-unused-storage") },
       workspaceState: {
@@ -610,7 +706,7 @@ test("extension: activation registers commands and webview without touching any 
     assert.equal(bridge.uiState().probes.length, 0);
     assert.ok(outputLines.some((line) => line.includes("已激活")));
     assert.equal(bridge.uiState().activity, null);
-    let viewModel = buildViewModel(bridge.uiState(), "0.4.0");
+    let viewModel = buildViewModel(bridge.uiState(), "0.5.0");
     assert.equal(viewModel.status.tone, "idle");
     assert.equal(viewModel.status.heading, "尚未确认探针在线");
     assert.equal(viewModel.counts.online, 0);
@@ -632,7 +728,7 @@ test("extension: activation registers commands and webview without touching any 
     assert.equal(ui.hasScanned, false);
     assert.equal(ui.selected.online, false);
     assert.equal(ui.probes[0].online, false);
-    viewModel = buildViewModel(ui, "0.4.0");
+    viewModel = buildViewModel(ui, "0.5.0");
     assert.equal(viewModel.status.tone, "history");
     assert.equal(viewModel.status.heading, "尚未确认探针在线");
     assert.ok(!JSON.stringify(viewModel).includes("OLD"), "offline history must not be displayed");
@@ -642,7 +738,7 @@ test("extension: activation registers commands and webview without touching any 
     assert.equal(viewModel.canPrepareOfficial, false);
     assert.throws(() => bridge._requireSelection(), /确认在线/);
     bridge._lastScanAt = "2026-12-27T07:10:00.000Z";
-    viewModel = buildViewModel(bridge.uiState(), "0.4.0");
+    viewModel = buildViewModel(bridge.uiState(), "0.5.0");
     assert.equal(viewModel.status.heading, "未发现在线 XR 探针");
     assert.equal(viewModel.counts.online, 0);
     // Only a successful scan in this session may mark an endpoint online.
@@ -650,14 +746,35 @@ test("extension: activation registers commands and webview without touching any 
     ui = bridge.uiState();
     assert.equal(ui.selected.online, true);
     assert.equal(ui.probes[0].online, true);
-    viewModel = buildViewModel(ui, "0.4.0");
+    viewModel = buildViewModel(ui, "0.5.0");
     assert.equal(viewModel.status.tone, "online");
     assert.equal(viewModel.status.heading, "当前在线探针");
     assert.equal(viewModel.counts.online, 1);
     assert.equal(viewModel.onlineProbes[0].selected, true);
-    assert.equal(viewModel.canAccessWifi, true);
+    assert.equal(viewModel.canAccessWifi, false, "a Wi-Fi/TCP selection cannot open the USB-only Wi-Fi console");
+    assert.equal(viewModel.canFlashTarget, true);
     assert.equal(viewModel.canPrepareOfficial, true);
     assert.equal(bridge._requireSelection().endpoint, "10.0.0.9:3241");
+    assert.throws(() => bridge._requireUsbProbe(), /仅支持通过 USB 连接/);
+    const usbProbe = {
+      kind: "usb",
+      name: "XR-DAP-S3 CMSIS-DAP",
+      serial: "XROBOT-XRDAP-USB1",
+      endpoint: "usb",
+      lastSeen: "2026-12-27T08:00:00.000Z"
+    };
+    backing.set("xrProbeBridge.knownProbes", [stale, usbProbe]);
+    backing.set("xrProbeBridge.selectedProbe", usbProbe);
+    bridge._liveProbeKeys = new Set(["usb"]);
+    ui = bridge.uiState();
+    viewModel = buildViewModel(ui, "0.5.0");
+    assert.equal(viewModel.status.tone, "online");
+    assert.equal(viewModel.canAccessWifi, true);
+    assert.equal(viewModel.canFlashTarget, true);
+    assert.equal(viewModel.canPrepareOfficial, false);
+    assert.equal(bridge._requireUsbProbe().serial, "XROBOT-XRDAP-USB1");
+    backing.set("xrProbeBridge.knownProbes", [stale]);
+    backing.set("xrProbeBridge.selectedProbe", stale);
     bridge._liveProbeKeys = new Set();
     // VS Code keeps non-modal notifications pending until the user acts on or
     // dismisses them. A command must release its busy lock without waiting.

@@ -321,16 +321,9 @@ function safeTargetFile(scriptsRoot, targetFile) {
   return file;
 }
 
-/**
- * Generate helper-owned OpenOCD files for the given probe/target.
- * Does not edit official installed files or VS Code settings.
- */
-async function prepareManagedFiles(runtime, { host, port, targetFile = STM32G4_TARGET, log = () => {} }) {
+/** Apply the known target correction to our own extracted runtime. */
+async function prepareManagedTarget(runtime, { targetFile = STM32G4_TARGET, log = () => {} } = {}) {
   if (!runtime?.installed) throw new Error("XR ProbeBridge 的 OpenOCD 副本尚未安装");
-  const interfacePath = path.join(runtime.scriptsRoot, "interface", INTERFACE_NAME);
-  await fsp.writeFile(interfacePath, renderXrInterface(host, port), "utf8");
-  log(`已生成直连接口配置：${interfacePath}`);
-
   const targetPath = safeTargetFile(runtime.scriptsRoot, targetFile);
   if (!fs.existsSync(targetPath)) throw new Error(`找不到 OpenOCD 目标配置：${targetFile}`);
   let apPatch = { applied: false, supported: supportsKnownApPatch(targetFile), alreadyPresent: false };
@@ -344,6 +337,19 @@ async function prepareManagedFiles(runtime, { host, port, targetFile = STM32G4_T
   } else {
     log(`目标 ${path.basename(targetFile)} 不在已验证的 AP 修正表中；XR-DAP 自动叠加可能需要另外补 AP 编号。`);
   }
+  return { targetPath, apPatch };
+}
+
+/**
+ * Generate helper-owned OpenOCD files for the given probe/target.
+ * Does not edit official installed files or VS Code settings.
+ */
+async function prepareManagedFiles(runtime, { host, port, targetFile = STM32G4_TARGET, log = () => {} }) {
+  if (!runtime?.installed) throw new Error("XR ProbeBridge 的 OpenOCD 副本尚未安装");
+  const interfacePath = path.join(runtime.scriptsRoot, "interface", INTERFACE_NAME);
+  await fsp.writeFile(interfacePath, renderXrInterface(host, port), "utf8");
+  log(`已生成直连接口配置：${interfacePath}`);
+  const { targetPath, apPatch } = await prepareManagedTarget(runtime, { targetFile, log });
   return { interfacePath, targetPath, apPatch };
 }
 
@@ -357,25 +363,33 @@ function validateFirmwarePathForTcl(filePath) {
 
 /**
  * Build OpenOCD arguments for a one-shot program + verify + reset + exit.
- * @param {{scriptsRoot: string, interfaceFile: string, targetFile: string, firmware: string}} options
+ * @param {{scriptsRoot: string, interfaceFile: string, targetFile: string, firmware: string, serial?: string}} options
  */
-function buildFlashArgs({ scriptsRoot, interfaceFile, targetFile, firmware }) {
+function buildFlashArgs({ scriptsRoot, interfaceFile, targetFile, firmware, serial }) {
   if (!firmware || !path.isAbsolute(firmware)) throw new Error("固件必须使用绝对路径");
   validateFirmwarePathForTcl(firmware);
   const target = String(targetFile || "").replace(/\\/g, "/").replace(/^target\//i, "");
   const iface = String(interfaceFile || INTERFACE_NAME).replace(/\\/g, "/").replace(/^interface\//i, "");
   unsafeCheckCfgName(target, "目标配置");
   unsafeCheckCfgName(iface, "接口配置");
-  return [
+  const args = [
     "-s",
     scriptsRoot,
     "-f",
-    `interface/${iface}`,
+    `interface/${iface}`
+  ];
+  if (serial !== undefined && serial !== null && String(serial).trim()) {
+    const usbSerial = String(serial).trim();
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(usbSerial)) throw new Error("USB 探针序列号包含 OpenOCD/Tcl 不支持的字符");
+    args.push("-c", `adapter serial ${usbSerial}`);
+  }
+  args.push(
     "-f",
     `target/${target}`,
     "-c",
     `program {${toOpenOcdPath(firmware)}} verify reset exit`
-  ];
+  );
+  return args;
 }
 
 function unsafeCheckCfgName(value, label) {
@@ -397,6 +411,7 @@ module.exports = {
   managedRuntimeStatus,
   officialRuntimeCandidates,
   prepareManagedFiles,
+  prepareManagedTarget,
   renderXrInterface,
   runtimeIdentity,
   safeTargetFile,

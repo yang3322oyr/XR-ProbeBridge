@@ -50,6 +50,7 @@ const mainView = pkg.contributes.views.xrProbeBridge.find((view) => view.id === 
 assert.equal(mainView.type, "webview", "the sidebar must use the card-style WebviewView");
 assert.ok(fs.existsSync(path.join(root, "media", "probeView.css")), "webview stylesheet is missing");
 assert.ok(fs.existsSync(path.join(root, "media", "probeView.js")), "webview renderer is missing");
+assert.ok(fs.existsSync(path.join(root, "src", "core", "usbDap.ps1")), "USB DAP vendor-command helper is missing");
 
 const commands = pkg.contributes.commands.map((command) => command.command);
 assert.equal(new Set(commands).size, commands.length, "command ids must be unique");

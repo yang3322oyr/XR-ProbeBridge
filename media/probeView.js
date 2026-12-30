@@ -195,24 +195,39 @@
   }
 
   function renderMaintenance(vm) {
-    const disabled = !vm.canAccessWifi;
-    const reason = "需要先扫描并选择在线的 Wi‑Fi/TCP 探针";
-    const options = { disabled, hint: reason };
+    const wifiDisabled = !vm.canAccessWifi;
+    const flashDisabled = !vm.canFlashTarget;
+    const wifiOptions = {
+      disabled: wifiDisabled,
+      hint: wifiDisabled ? "查询、配置、清除 Wi‑Fi 仅支持在线的 USB 连接探针" : "通过原生 USB CMSIS‑DAP 厂商命令访问探针 Wi‑Fi"
+    };
+    const flashOptions = {
+      disabled: flashDisabled,
+      hint: flashDisabled ? "需要先扫描并选择在线探针" : "用托管 OpenOCD 通过当前连接烧录、校验并复位目标（USB 或 Wi‑Fi/TCP）"
+    };
+    const anyAvailable = !wifiDisabled || !flashDisabled;
+    const pillText = vm.canAccessWifi ? "USB 可用" : vm.canFlashTarget ? "仅烧录可用" : "需在线探针";
+    const wifiNote = vm.canAccessWifi
+      ? "Wi‑Fi 查询/配置/清除通过 USB 原生 CMSIS‑DAP 厂商命令执行；目标烧录使用 USB CMSIS‑DAP。"
+      : vm.canFlashTarget
+        ? "目标烧录可通过 Wi‑Fi/TCP；Wi‑Fi 查询/配置/清除仅支持 USB 连接的探针。"
+        : "Wi‑Fi 设置仅支持 USB 连接；目标烧录需要先扫描并选择在线探针。";
     return (
       '<section class="panel" aria-label="Wi‑Fi 与维护">' +
       '<div class="panel-head"><div class="panel-title">' +
       icon("wifi") +
       "<span>Wi‑Fi 与维护</span></div>" +
       '<span class="pill ' +
-      (disabled ? "" : "ok") +
+      (anyAvailable ? "ok" : "") +
       '">' +
-      (disabled ? "需在线探针" : "可用") +
-      "</span></div>" +
-      '<div class="grid two">' +
-      tile("xrProbeBridge.wifiStatus", "info", "查询 Wi‑Fi", "状态 · IP · RSSI", options) +
-      tile("xrProbeBridge.wifiConfigure", "settings", "配置 Wi‑Fi", "写入并重连", options) +
-      tile("xrProbeBridge.wifiClear", "trash", "清除 Wi‑Fi", "清除热点参数", options) +
-      tile("xrProbeBridge.flashTarget", "zap", "目标烧录", "OpenOCD · 写入校验", options) +
+      pillText +
+      '</span></div><div class="auto-target-note">' +
+      wifiNote +
+      '</div><div class="grid two">' +
+      tile("xrProbeBridge.wifiStatus", "info", "查询 Wi‑Fi", "USB · 状态 / IP / RSSI", wifiOptions) +
+      tile("xrProbeBridge.wifiConfigure", "settings", "配置 Wi‑Fi", "USB · 写入并重连", wifiOptions) +
+      tile("xrProbeBridge.wifiClear", "trash", "清除 Wi‑Fi", "USB · 清除热点参数", wifiOptions) +
+      tile("xrProbeBridge.flashTarget", "zap", "目标烧录", "OpenOCD · USB / TCP", flashOptions) +
       tile("xrProbeBridge.flashProbeFirmware", "cloud", "探针固件升级", "esptool · ESP 芯片", { className: "span-2", hint: "升级 XR 探针本体的 ESP 固件；这是实验性维护流程" }) +
       "</div></section>"
     );

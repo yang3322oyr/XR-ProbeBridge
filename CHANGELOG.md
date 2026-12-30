@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.5.0 — 2026-12-30
+
+### Added
+
+- Wi‑Fi status query, configuration and clearing for an online **USB**
+  XR-DAP, using CMSIS-DAP vendor command `0x86` over native USB bulk pipes.
+  The helper uses Windows WinUSB APIs directly and needs no COM port, serial
+  driver, Node dependency, cloud service or file containing credentials.
+- Target MCU flashing for an online USB probe with the managed OpenOCD:
+  `interface/cmsis-dap.cfg`, `adapter serial <probe serial>`, the selected
+  target config, and the existing guarded program/verify/reset flow.
+
+### Changed
+
+- Wi‑Fi query/configure/clear are enabled only when the selected confirmed
+  probe is connected by USB. A Wi‑Fi/TCP selection keeps those three actions
+  disabled; target flashing is enabled for either online transport.
+- The maintenance card shows an explicit USB capability badge and per-action
+  disabled reasons. A successful USB Wi‑Fi save/clear marks the restarting
+  USB probe offline until the user scans again.
+- Credential-safe USB vendor transfers share the existing protocol encoder/parser:
+  no password is placed in process arguments, logs, error messages or disk,
+  and disconnect status displays “-”/“未知” instead of zeroed IP/RSSI fields.
+
 ## 0.4.0 — 2026-12-27
 
 ### Added

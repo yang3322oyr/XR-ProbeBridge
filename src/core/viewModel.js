@@ -87,8 +87,11 @@ function buildViewModel(state, version = "") {
       label: integrationLevel === "ok" ? "已准备" : integrationLevel === "warning" ? "待检查" : "未准备",
       summary: state.integration?.summary || "未准备"
     },
-    canAccessWifi: Boolean(selectedOnline && selected.kind === "wifi"),
+    // Wi-Fi credentials are intentionally managed only over the wired USB
+    // console. Target flashing supports both USB CMSIS-DAP and Wi-Fi/TCP.
+    canAccessWifi: Boolean(selectedOnline && selected.kind === "usb"),
     canPrepareOfficial: Boolean(selectedOnline && selected.kind === "wifi"),
+    canFlashTarget: Boolean(selectedOnline),
     canSelect: online.length > 0
   };
 }

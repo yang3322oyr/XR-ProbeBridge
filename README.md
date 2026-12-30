@@ -6,7 +6,7 @@
 
 <p align="center"><img src="media/icon.png" width="220" alt="XR ProbeBridge 图标"></p>
 
-> **开发预览版 0.4.0。** 本项目是独立的第三方项目，不是 EmberProbe 或 XRDAP-ESP 的官方发布。XR ProbeBridge 不修改已安装的官方 EmberProbe 文件，也不复用它的扩展 ID。自动 Wi‑Fi/TCP 集成链路已有实测依据，使用范围与限制请见下面的使用说明和排障。
+> **开发预览版 0.5.0。** 本项目是独立的第三方项目，不是 EmberProbe 或 XRDAP-ESP 的官方发布。XR ProbeBridge 不修改已安装的官方 EmberProbe 文件，也不复用它的扩展 ID。自动 Wi‑Fi/TCP 集成链路已有实测依据，使用范围与限制请见下面的使用说明和排障。
 
 [GitHub 仓库](https://github.com/yang3322oyr/XR-ProbeBridge) · [问题反馈](https://github.com/yang3322oyr/XR-ProbeBridge/issues)
 
@@ -23,8 +23,8 @@ npm install
 打开目录后按 F5 可在扩展开发主机中运行。需要本地 VSIX 时：
 
 ```powershell
-npx @vscode/vsce package --no-dependencies --out xr-probe-bridge-0.4.0.vsix
-code --install-extension .\xr-probe-bridge-0.4.0.vsix
+npx @vscode/vsce package --no-dependencies --out xr-probe-bridge-0.5.0.vsix
+code --install-extension .\xr-probe-bridge-0.5.0.vsix
 ```
 
 正式发布前，请把 `package.json` 中的占位发布者 `local-dev` 替换成你自己的 Marketplace 发布者 ID。
@@ -37,8 +37,8 @@ code --install-extension .\xr-probe-bridge-0.4.0.vsix
 - 为官方 OpenOCD 生成直连的 CMSIS-DAP TCP 接口文件 `xr-openocd.cfg`，不再需要旧版 `127.0.0.1:3246` 转发桥；
 - 准备一份由 XR ProbeBridge 自己管理的 OpenOCD 副本，并为 STM32G4 补上 `-ap-num 0`，让官方原生 XR-DAP 采样能够接管；
 - 写入公开的工作区设置 `emberprobe.backend`、`emberprobe.openocdPath` 和 `emberprobe.xrdap.spec`，并支持备份和恢复；
-- 通过厂商命令 `0x86` 查询、保存和清除探针的 Wi‑Fi 配置；
-- 使用 XR ProbeBridge 自己的 OpenOCD 命令烧录目标 MCU 的 ELF/AXF；
+- 通过原生 USB 的 CMSIS‑DAP 厂商命令 `0x86` 查询、保存和清除探针的 Wi‑Fi 配置；
+- 使用 XR ProbeBridge 自己的 OpenOCD 命令，经 USB CMSIS‑DAP 或 Wi‑Fi/TCP 烧录目标 MCU 的 ELF/AXF；
 - 可选地通过用户自己安装的 `python -m esptool` 烧录探针本体的 ESP 固件；
 - 在输出面板记录发现、连接与集成日志，帮助区分 `Backend: OpenOCD` 回退和真正的 `Backend: XR-DAP` 采样。
 
@@ -48,7 +48,8 @@ code --install-extension .\xr-probe-bridge-0.4.0.vsix
 
 - Windows x64 上的 VS Code 1.85 或更高版本（其它平台尚未验证）。
 - 已安装官方 **EmberProbe**（`bakesheep.emberprobe`）。官方扩展至少要运行过一次，并已将其内置 OpenOCD 运行时解压到 EmberProbe 的 `globalStorage`。XR ProbeBridge 会把该运行时复制到自己的存储目录，绝不写入 EmberProbe 的安装目录或运行时目录。官方更新后，助手会通过 `BUILD-INFO.json` 检测托管副本是否过旧，并在重新准备集成时安全刷新。
-- 使用 Wi‑Fi 功能时：XR-DAP 探针与电脑在同一局域网，且 TCP 3241 端口可达。
+- 使用 **Wi‑Fi 查询、配置、清除** 时：探针必须直接连接电脑 USB，使用 CMSIS‑DAP v2 WinUSB 接口（当前 Windows x64 支持）；不需要局域网或 TCP 3241 可达。已经通过 Wi‑Fi/TCP 在线但没有在线 USB 连接时，这三个按钮会灰显。
+- 使用局域网发现或经 Wi‑Fi/TCP 烧录时：XR‑DAP 探针与电脑在同一局域网，且 TCP 3241 端口可达。
 - 烧录目标时：已准备对应目标芯片的 Debug `.elf` 或 `.axf` 固件。
 - 可选的探针固件升级流程：Python 环境中有 `esptool` 并位于 `PATH` 中，或设置 `xrProbeBridge.pythonPath`。
 
@@ -76,13 +77,15 @@ code --install-extension .\xr-probe-bridge-0.4.0.vsix
   ```
 
   扩展不会经过 shell 执行，取消操作时只结束它自己启动的子进程。
-- 完全独立的 **XR 调试适配器** 计划在后续版本实现。当前 0.3.x 中请继续使用官方 EmberProbe 的调试器；上面配置好的官方按钮和直连 OpenOCD 接口就是当前受支持的使用路径。只有运行此独立烧录按钮且从未保存过目标时，才会按需询问 OpenOCD 目标；官方集成流程绝不询问 MCU 目标。
+- 完全独立的 **XR 调试适配器** 计划在后续版本实现。当前 0.5.x 中请继续使用官方 EmberProbe 的调试器；上面配置好的官方按钮和直连 OpenOCD 接口就是当前受支持的使用路径。只有运行此独立烧录按钮且从未保存过目标时，才会按需询问 OpenOCD 目标；官方集成流程绝不询问 MCU 目标。
+
+  目标烧录也支持在线的 USB 探针：选中“当前在线探针 · USB CMSIS‑DAP”后点击“目标烧录”，助手使用托管 OpenOCD 的 `interface/cmsis-dap.cfg` 与 `adapter serial <探针序列号>` 直接访问原生 USB CMSIS‑DAP。Wi‑Fi/TCP 继续使用 `interface/xr-openocd.cfg`。两条路径都在真正擦写前显示包含连接类型、目标、固件路径的确认框。
 
 ### Wi‑Fi 与探针固件维护
 
-- **查询 XR 探针 Wi‑Fi 状态**：显示是否启动/已连接、SSID、IP 和 RSSI。
-- **配置 XR 探针 Wi‑Fi…**：通过密码遮罩输入框询问 SSID 和密码，密码不会写入日志或设置；然后发送厂商命令 `0x86`。
-- **清除 XR 探针已保存的 Wi‑Fi**：清除探针保存的热点参数。
+- **查询 XR 探针 Wi‑Fi 状态**：仅选中在线的 USB 探针时可用。直接通过 USB CMSIS‑DAP v2 WinUSB 批量管道发送厂商命令 `0x86/0`，显示是否启动/已连接、SSID、IP 和 RSSI。不依赖 COM 口或目标串口。
+- **配置 XR 探针 Wi‑Fi…**：仅选中在线的 USB 探针时可用。先用 `0x86/0` 读取并预填当前 SSID，再通过密码遮罩输入框询问新 SSID 和密码；确认后通过 USB 发送 `0x86/1`。密码只在内存中编码为请求字节，经管道和 USB 发给探针，不写入命令行参数、日志、错误文本、磁盘或设置。保存成功后探针约 0.5 秒重启网络并可能重新枚举 USB，卡片会暂时标为离线，重新扫描即可恢复在线。
+- **清除 XR 探针已保存的 Wi‑Fi**：仅选中在线的 USB 探针时可用。用户确认后通过 USB 发送 `0x86/2/0xA5`，清除热点参数并重启网络。
 - **升级 XR 探针 ESP 固件…**：烧录的是 **探针自身的 ESP 芯片**，不是目标 MCU。它调用用户 Python 环境中的 `python -m esptool --chip … --port … --baud … write_flash 0x0 <probe-firmware.bin>`。该流程在完成真实硬件验证前保持“实验性”标记。
 
 所有访问探针的命令都要求探针空闲。请先停止采样、调试、Keil/CLion/Ozone 或其它窗口的占用。XR 探针同一时间只接受一个客户端。
@@ -110,7 +113,8 @@ code --install-extension .\xr-probe-bridge-0.4.0.vsix
 **官方集成与维护：**
 
 - 官方集成卡片不再提供“选择 MCU 目标”“连接诊断”或重复刷新按钮。托管副本始终准备已验证的 STM32G4 AP 修正，但具体 MCU 目标由官方 EmberProbe 自己检测。
-- 没有在线 Wi‑Fi/TCP 探针时，“准备官方集成”、Wi‑Fi 查询/配置/清除和目标烧录按钮会灰显，悬停说明原因；探针固件升级入口仍可单独打开串口选择。
+- 按钮按当前探针的能力独立启用：**Wi‑Fi 查询/配置/清除只允许在线的 USB 探针**，选 Wi‑Fi/TCP 时这三个按钮灰显并提示仅支持 USB；**目标烧录支持在线 USB 与 Wi‑Fi/TCP**，仅当没有在线探针时灰显；**准备官方集成仍只支持在线 Wi‑Fi/TCP**（USB 原生集成待验证），其按钮会在 USB 选中时灰显。探针固件升级入口仍可单独打开串口选择。
+- **从 0.5.0 起 Wi‑Fi 管理不会再使用 TCP 探针**，即使 Wi‑Fi/TCP 条目在线也不能通过无线修改自身热点参数，避免把当前连接配置中断。USB 路径使用固件自身的 CMSIS‑DAP 厂商命令，不依赖旧说明中的 USB 虚拟串口。
 
 ### 托管 OpenOCD 的版本感知刷新
 
@@ -212,6 +216,8 @@ src/core/mdns.js          无第三方依赖的 mDNS 查询/解析
 src/core/discovery.js     mDNS/USB/手动地址合并、串口列表
 src/core/openocd.js       按 BUILD-INFO 标识托管运行时、临时/备份式刷新、直连接口、AP 修正、烧录参数
 src/core/esptool.js       探针 ESP 固件参数构造
+src/core/usbWifi.js       USB CMSIS‑DAP 厂商命令 0x86：Wi‑Fi 查询、配置、清除
+src/core/usbDap.ps1       无额外依赖的 Windows WinUSB 批量传输辅助脚本（凭据只经 stdin/pipe）
 src/core/process.js       不经过 shell 的子进程执行与取消支持
 ```
 

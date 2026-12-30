@@ -18,10 +18,12 @@ const {
   listTargetConfigs,
   managedRuntimeStatus,
   prepareManagedFiles,
+  prepareManagedTarget,
   safeTargetFile
 } = require("./core/openocd");
 const { ESP_PROBE_CHIPS, SERIAL_PORT_RE, buildEsptoolFlashArgs } = require("./core/esptool");
 const { runProcess } = require("./core/process");
+const { XrProbeUsbWifi } = require("./core/usbWifi");
 const { ProbeWebviewProvider } = require("./probeWebview");
 
 const OFFICIAL_EXTENSION_ID = "bakesheep.emberprobe";
@@ -225,6 +227,24 @@ class XrProbeBridgeExtension {
       throw new Error("当前没有已确认在线的 XR 探针。请连接探针并点击「扫描 XR 探针」，然后选择在线列表中的探针。");
     }
     return selected;
+  }
+
+  _requireUsbProbe() {
+    const probe = this._requireSelection();
+    if (probe.kind !== "usb") {
+      throw new Error("查询、配置、清除 Wi‑Fi 仅支持通过 USB 连接的 XR 探针。请插入 USB 并扫描，选择在线 USB 探针后再试。");
+    }
+    if (!probe.serial) throw new Error("USB 探针缺少序列号，无法定位其 USB 设备接口。请重新插拔 USB 并扫描。");
+    return probe;
+  }
+
+  _withUsbWifi(probe, callback) {
+    return callback(new XrProbeUsbWifi({ serial: probe.serial }));
+  }
+
+  _forgetLiveProbe(probe) {
+    this._liveProbeKeys.delete(this._probeKey(probe));
+    this.provider.refresh();
   }
 
   _tcpProbe(probe) {
@@ -663,26 +683,27 @@ class XrProbeBridgeExtension {
   }
 
   async wifiStatus() {
-    const probe = this._requireSelection();
+    const probe = this._requireUsbProbe();
     const status = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Window, title: "XR ProbeBridge：查询探针 Wi‑Fi…" },
-      () => this._withTcpClient(probe, (client) => client.wifiQuery())
+      { location: vscode.ProgressLocation.Window, title: "XR ProbeBridge：通过 USB 查询探针 Wi‑Fi…" },
+      () => this._withUsbWifi(probe, (client) => client.wifiQuery())
     );
-    this.log(`Wi‑Fi 状态：connected=${status.connected}, started=${status.started}, ssid=${JSON.stringify(status.ssid)}, ip=${status.ip}, rssi=${status.rssi}dBm`);
+    const rssiText = status.rssi === null || status.rssi === undefined ? "未知" : `${status.rssi} dBm`;
+    this.log(`Wi‑Fi 状态（USB CMSIS‑DAP 0x86）：connected=${status.connected}, started=${status.started}, ssid=${JSON.stringify(status.ssid)}, ip=${status.ip}, rssi=${rssiText}`);
     const label = status.connected ? "已连接" : status.started ? "正在连接" : "未连接";
     void vscode.window.showInformationMessage(
-      `XR Wi‑Fi：${label} · SSID「${status.ssid || "（空）"}」 · IP ${status.ip || "-"} · ${status.rssi} dBm`
+      `XR Wi‑Fi（USB）：${label} · SSID「${status.ssid || "（空）"}」 · IP ${status.ip || "-"} · ${rssiText}`
     );
     return status;
   }
 
   async wifiConfigure() {
-    const probe = this._requireSelection();
+    const probe = this._requireUsbProbe();
     let current = null;
     try {
       current = await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Window, title: "XR ProbeBridge：读取探针 Wi‑Fi 状态…" },
-        () => this._withTcpClient(probe, (client) => client.wifiQuery())
+        { location: vscode.ProgressLocation.Window, title: "XR ProbeBridge：通过 USB 读取探针 Wi‑Fi 状态…" },
+        () => this._withUsbWifi(probe, (client) => client.wifiQuery())
       );
     } catch (error) {
       this.log(`读取当前 Wi‑Fi 状态失败，仍可手动输入新配置：${errorMessage(error)}`);
@@ -713,36 +734,38 @@ class XrProbeBridgeExtension {
       "写入 XR 探针的 Wi‑Fi 配置？",
       {
         modal: true,
-        detail: `探针：${probe.serial || probe.endpoint}\nSSID：${ssid}\n\n探针会保存新的热点参数并重启 Wi‑Fi，当前网络连接会短暂中断。\n请先停止官方 EmberProbe 的采样/调试或其它探针客户端。`
+        detail: `USB 探针：${probe.serial || probe.name}\nSSID：${ssid}\n\n将通过 USB 的 CMSIS‑DAP 厂商命令 0x86 把热点参数写入探针。探针随后重启 Wi‑Fi，USB 连接也可能短暂断开。\n密码只写入探针，不保存到磁盘或日志。请先停止官方 EmberProbe 的采样/调试或其它探针客户端。`
       },
       "写入并重连"
     );
     if (!approved) return;
     await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: "XR ProbeBridge：写入探针 Wi‑Fi 配置…" },
-      () => this._withTcpClient(probe, (client) => client.wifiSave(ssid, password))
+      { location: vscode.ProgressLocation.Notification, title: "XR ProbeBridge：通过 USB 写入探针 Wi‑Fi 配置…" },
+      () => this._withUsbWifi(probe, (client) => client.wifiSave(ssid, password))
     );
-    this.log(`已写入 Wi‑Fi 配置：SSID=${JSON.stringify(ssid)}（密码未记录）。探针将重启网络。`);
-    void vscode.window.showInformationMessage("XR ProbeBridge：Wi‑Fi 配置已写入探针。探针会短暂重启网络，之后重新扫描或按新地址连接。");
+    this._forgetLiveProbe(probe);
+    this.log(`已通过 USB 写入 Wi‑Fi 配置：SSID=${JSON.stringify(ssid)}（密码未记录）。探针将重启网络，重新扫描后可恢复在线。`);
+    void vscode.window.showInformationMessage("XR ProbeBridge：Wi‑Fi 配置已通过 USB 写入探针。探针会短暂重启网络并可能重新枚举 USB，之后重新扫描或按新地址连接。");
   }
 
   async wifiClear() {
-    const probe = this._requireSelection();
+    const probe = this._requireUsbProbe();
     const approved = await vscode.window.showWarningMessage(
       "清除 XR 探针保存的 Wi‑Fi 参数？",
       {
         modal: true,
-        detail: `探针：${probe.serial || probe.endpoint}\n\n清除后探针会重启网络并失去当前 Wi‑Fi 连接，之后需要重新配网。请先确认备用连接方式。`
+        detail: `USB 探针：${probe.serial || probe.name}\n\n清除后探针会重启网络并失去当前 Wi‑Fi 连接，之后需要重新配网。请先确认备用连接方式。`
       },
       "清除并重启网络"
     );
     if (!approved) return;
     await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: "XR ProbeBridge：清除探针 Wi‑Fi 配置…" },
-      () => this._withTcpClient(probe, (client) => client.wifiClear())
+      { location: vscode.ProgressLocation.Notification, title: "XR ProbeBridge：通过 USB 清除探针 Wi‑Fi 配置…" },
+      () => this._withUsbWifi(probe, (client) => client.wifiClear())
     );
-    this.log("已清除 XR 探针保存的 Wi‑Fi 参数（探针将重启网络）。");
-    void vscode.window.showInformationMessage("XR ProbeBridge：已请求清除 Wi‑Fi 配置并重连。探针会短暂离线。");
+    this._forgetLiveProbe(probe);
+    this.log("已通过 USB 清除 XR 探针保存的 Wi‑Fi 参数（探针将重启网络，重新扫描后可恢复在线）。");
+    void vscode.window.showInformationMessage("XR ProbeBridge：已通过 USB 请求清除 Wi‑Fi 配置并重启网络。探针会短暂离线，请重新扫描。");
   }
 
   async _pickFirmwareFile() {
@@ -794,7 +817,6 @@ class XrProbeBridgeExtension {
   async flashTarget() {
     this._assertTrusted();
     const probe = this._requireSelection();
-    const endpoint = this._tcpProbe(probe);
     const runtime = await this._ensureManagedRuntime();
     let target = String(this.context.workspaceState.get(STATE.target, "") || "");
     if (!target) {
@@ -802,25 +824,44 @@ class XrProbeBridgeExtension {
       target = String(this.context.workspaceState.get(STATE.target, "") || "");
       if (!target) return;
     }
-    const assets = await prepareManagedFiles(runtime, {
-      host: endpoint.host,
-      port: endpoint.port,
-      targetFile: target,
-      log: (line) => this.log(line)
-    });
     const firmware = await this._pickFirmwareFile();
     if (!firmware) return;
-    const args = buildFlashArgs({
-      scriptsRoot: runtime.scriptsRoot,
-      interfaceFile: INTERFACE_NAME,
-      targetFile: target,
-      firmware
-    });
+    let args;
+    let endpointLabel;
+    if (probe.kind === "usb") {
+      if (!probe.serial) throw new Error("USB 探针缺少序列号，无法指定 OpenOCD 的 CMSIS-DAP 设备。请重新插拔 USB 并扫描。");
+      const usbInterface = path.join(runtime.scriptsRoot, "interface", "cmsis-dap.cfg");
+      if (!fs.existsSync(usbInterface)) throw new Error("托管 OpenOCD 缺少 interface/cmsis-dap.cfg；请重新准备官方集成刷新运行时。");
+      await prepareManagedTarget(runtime, { targetFile: target, log: (line) => this.log(line) });
+      endpointLabel = `USB · ${probe.serial}`;
+      args = buildFlashArgs({
+        scriptsRoot: runtime.scriptsRoot,
+        interfaceFile: "cmsis-dap.cfg",
+        targetFile: target,
+        firmware,
+        serial: probe.serial
+      });
+    } else {
+      const endpoint = this._tcpProbe(probe);
+      await prepareManagedFiles(runtime, {
+        host: endpoint.host,
+        port: endpoint.port,
+        targetFile: target,
+        log: (line) => this.log(line)
+      });
+      endpointLabel = endpoint.endpoint;
+      args = buildFlashArgs({
+        scriptsRoot: runtime.scriptsRoot,
+        interfaceFile: INTERFACE_NAME,
+        targetFile: target,
+        firmware
+      });
+    }
     const approved = await vscode.window.showWarningMessage(
       "通过 XR ProbeBridge 自己的 OpenOCD 烧录目标 MCU？",
       {
         modal: true,
-        detail: `探针：${probe.serial || endpoint.endpoint}\n端点：${endpoint.endpoint}\n目标：${target}\n固件：${firmware}\n\n将擦除、写入、读回校验并复位目标 MCU。\n请先停止 EmberProbe 采样/调试和其它探针客户端。`
+        detail: `探针：${probe.serial || probe.name}\n连接：${endpointLabel}\n目标：${target}\n固件：${firmware}\n\n将擦除、写入、读回校验并复位目标 MCU。\n请先停止 EmberProbe 采样/调试和其它探针客户端。`
       },
       "烧录并校验"
     );
@@ -844,7 +885,7 @@ class XrProbeBridgeExtension {
         this.log(`[flash] OpenOCD 退出码 ${result.code}。`);
       }
     );
-    this.log("XR 烧录（OpenOCD program + verify + reset）成功。");
+    this.log(`XR 烧录（OpenOCD program + verify + reset，${probe.kind === "usb" ? "USB CMSIS-DAP" : "Wi‑Fi/TCP"}）成功。`);
     void vscode.window.showInformationMessage("XR ProbeBridge：烧录并校验成功，目标已复位。");
   }
 
